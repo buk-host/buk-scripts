@@ -1,24 +1,34 @@
 --[[
-    Buk  |  by Nobody  |  v2.1
+    Buk  |  by Nobody  |  v3.3
     UI  : WindUI
-    Abas: Main | Player | Esp | Racket | Settings
+    Abas: Player | Visual | Lock On | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
 
-    Novidades da v2.1:
-      - Aba Racket (Racket Rivals): Auto Hit teleporta para onde a bola
-        vai cair e rebate; detecção por nome + botão Scan Objects
+    Novidades da v3.4:
+      - Punch Jump (aba Player): depois de X socos seguidos (padrão 3) o
+        personagem pula sozinho, igual ao TSB. No celular, use o botão
+        "Set M1 Button" uma vez para o script aprender qual é o botão de soco
 
-    Novidades da v2.0 (a interface continua a mesma):
-      - CFrame Speed: Wall Check com 3 raios (pega quinas) e deslizamento
-        pela parede em vez de travar; outros jogadores não bloqueiam mais
-      - ESP: desenhos criados só para o que está ligado (bem menos lag),
-        parts do personagem em cache, caixa correta em R6 e R15
-      - Auto-save: as opções são salvas sozinhas (e ao dar Unload)
-      - Menu Key aceita tecla salva como texto ou como Enum
-      - Carregamento da WindUI com nova tentativa e aviso na tela
+    Novidades da v3.3:
+      - Ponto do Lock On sem preto: só uma bolinha branca, bem menor
+        (slider Dot Size de volta em Lock On > Camera, bem pequeno)
+      - Botão LOCK ON redesenhado: ícone de mira, borda que fica verde ao
+        travar, mostra o nome do alvo e encolhe um pouco ao tocar
+
+    Novidades da v3.2:
+      - Removidos: JumpPower, Noclip e Anti-AFK (ficou o Infinite Jump)
+      - WalkSpeed com limite de 120
+
+    Novidades da v3.1:
+      - WalkSpeed de verdade: aplicado antes da física, no Heartbeat e na
+        hora que o jogo mexer; com hookmetamethod o jogo nem consegue
+        resetar a velocidade durante soco/stun
+
+    v3.0: TP Walk trocado por WalkSpeed, abas Player/Visual/Lock On/Settings,
+    Fullbright e FOV
 ]]
 
-local VERSION = "2.1"
+local VERSION = "3.4"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -36,6 +46,8 @@ local Players          = game:GetService("Players")
 local RunService       = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace        = game:GetService("Workspace")
+local Lighting         = game:GetService("Lighting")
+local TweenService     = game:GetService("TweenService")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -79,7 +91,7 @@ if not WindUI then
 end
 
 --------------------------------------------------------------------
--- Tema "Darker" (a WindUI não traz esse tema pronto, então é criado aqui)
+-- Tema "Darker"
 --------------------------------------------------------------------
 WindUI:AddTheme({
     Name        = "Darker",
@@ -104,8 +116,10 @@ WindUI:AddTheme({
 WindUI.TransparencyValue = 0.2 -- 0 = opaco | 1 = invisível
 
 --------------------------------------------------------------------
--- Janela
+-- Janela (menor no celular)
 --------------------------------------------------------------------
+local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+
 local Window = WindUI:CreateWindow({
     Title         = "Buk",
     Author        = "by Nobody",
@@ -113,8 +127,8 @@ local Window = WindUI:CreateWindow({
     Folder        = "Buk", -- pasta usada para salvar as configurações
     Theme         = "Darker",
     Transparent   = true,
-    Size          = UDim2.fromOffset(580, 460),
-    SideBarWidth  = 180,
+    Size          = isMobile and UDim2.fromOffset(560, 340) or UDim2.fromOffset(580, 460),
+    SideBarWidth  = isMobile and 150 or 180,
     HideSearchBar = true,
     ToggleKey     = Enum.KeyCode.RightShift,
     OpenButton    = {
@@ -176,6 +190,16 @@ local function connect(signal, callback)
     local conn = signal:Connect(callback)
     table.insert(Connections, conn)
     return conn
+end
+
+-- Conecta um loop com proteção de erro (um erro não derruba o resto)
+local function loop(signal, tag, fn)
+    return connect(signal, function(...)
+        local ok, err = pcall(fn, ...)
+        if not ok then
+            warnOnce(tag, err)
+        end
+    end)
 end
 
 -- Auto-save: espera 2s sem mudanças e então salva (sem spam de notificação)
@@ -240,10 +264,14 @@ end
 -- Estado
 --------------------------------------------------------------------
 local State = {
-    CFrameSpeed  = false,
-    Speed        = 50,
-    WallCheck    = true,
+    WalkSpeedOn  = false,
+    WalkSpeed    = 32,
     InfiniteJump = false,
+    PunchJump    = false,
+    FovOn        = false,
+    Fov          = 70,
+    OrigFov      = 70,
+    Fullbright   = false,
 }
 
 local ESP = {
@@ -260,130 +288,211 @@ local ESP = {
 }
 
 --------------------------------------------------------------------
--- Player: CFrame Speed
+-- Player: WalkSpeed
 --------------------------------------------------------------------
--- O valor do slider é a velocidade TOTAL desejada (studs/s). O script
--- soma apenas o que falta por cima do WalkSpeed normal do jogo.
-local WALL_PADDING = 2            -- distância mínima mantida da parede
-local RAY_SPREAD   = 1            -- afastamento lateral dos raios extras
-local RAY_OFFSETS  = { 0, 1, -1 } -- centro, direita, esquerda
-local UP           = Vector3.new(0, 1, 0)
+-- O valor é aplicado todo frame E na hora em que o jogo tenta mudar.
+-- A velocidade original do jogo fica guardada e volta quando você
+-- desliga a opção.
+local Orig = {
+    Hum   = nil,
+    Speed = 16,
+    Conns = {},
+}
 
-local rayParams = RaycastParams.new()
-rayParams.FilterType = Enum.RaycastFilterType.Exclude
-pcall(function()
-    rayParams.RespectCanCollide = true
+-- Hook compartilhado (fica no env para não empilhar hooks se rodar de novo).
+-- Bloqueia o JOGO de mudar o WalkSpeed do seu Humanoid enquanto a opção
+-- está ligada. Nossas próprias escritas passam normalmente.
+local Hook = env.Buk_Hook
+if not Hook then
+    Hook = { Installed = false, On = false, Hum = nil, Self = false, Seen = nil }
+    env.Buk_Hook = Hook
+end
+Hook.On, Hook.Hum, Hook.Self, Hook.Seen = false, nil, false, nil
+
+local function installHook()
+    if Hook.Installed or type(hookmetamethod) ~= "function" then
+        return
+    end
+    local wrap  = type(newcclosure) == "function" and newcclosure or function(f) return f end
+    local isOwn = type(checkcaller) == "function" and checkcaller or function() return false end
+
+    local ok = pcall(function()
+        local old
+        old = hookmetamethod(game, "__newindex", wrap(function(self, key, value)
+            if key == "WalkSpeed" and Hook.On and not Hook.Self
+                and self == Hook.Hum and not isOwn() then
+                Hook.Seen = value -- guarda o que o jogo quis colocar
+                return
+            end
+            return old(self, key, value)
+        end))
+    end)
+    if ok then
+        Hook.Installed = true
+    else
+        warnOnce("WalkSpeed", "hookmetamethod indisponível, usando só o reaplicar")
+    end
+end
+
+local function writeSpeed(hum, value)
+    Hook.Self = true
+    pcall(function()
+        hum.WalkSpeed = value
+    end)
+    Hook.Self = false
+end
+
+local function disconnectOrig()
+    for _, conn in ipairs(Orig.Conns) do
+        pcall(function()
+            conn:Disconnect()
+        end)
+    end
+    Orig.Conns = {}
+end
+
+local function captureOriginals(hum)
+    disconnectOrig()
+
+    Orig.Hum   = hum
+    Orig.Speed = hum.WalkSpeed
+
+    -- Se o jogo mudar o valor: guarda como novo "original" e reaplica o nosso
+    Orig.Conns[1] = hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+        local v = hum.WalkSpeed
+        if State.WalkSpeedOn then
+            if v ~= State.WalkSpeed then
+                Orig.Speed = v
+                writeSpeed(hum, State.WalkSpeed)
+            end
+        else
+            Orig.Speed = v
+        end
+    end)
+
+end
+
+local function applyMovement()
+    local hum = getRig()
+    if not hum then
+        return
+    end
+    if Orig.Hum ~= hum then
+        captureOriginals(hum)
+    end
+
+    Hook.Hum = hum
+    Hook.On  = State.WalkSpeedOn
+
+    if State.WalkSpeedOn and hum.WalkSpeed ~= State.WalkSpeed then
+        writeSpeed(hum, State.WalkSpeed)
+    end
+end
+
+local function restoreSpeed()
+    local hum = Orig.Hum
+    if not hum or not hum.Parent then
+        return
+    end
+    -- o último valor que o jogo tentou colocar vira o "normal"
+    if Hook.Seen ~= nil then
+        Orig.Speed = Hook.Seen
+        Hook.Seen  = nil
+    end
+    writeSpeed(hum, Orig.Speed)
+end
+
+local function setWalkSpeed(state)
+    State.WalkSpeedOn = state
+    if state then
+        installHook()
+        applyMovement()
+    else
+        Hook.On = false
+        restoreSpeed()
+    end
+end
+
+--------------------------------------------------------------------
+-- Visual do mundo: Fullbright e FOV
+--------------------------------------------------------------------
+local LightOrig = nil
+
+local function applyFullbright()
+    Lighting.Brightness     = 2
+    Lighting.ClockTime      = 14
+    Lighting.FogEnd         = 100000
+    Lighting.GlobalShadows  = false
+    Lighting.Ambient        = Color3.fromRGB(178, 178, 178)
+    Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178)
+end
+
+local function setFullbright(state)
+    if state then
+        if not LightOrig then
+            LightOrig = {
+                Brightness     = Lighting.Brightness,
+                ClockTime      = Lighting.ClockTime,
+                FogEnd         = Lighting.FogEnd,
+                GlobalShadows  = Lighting.GlobalShadows,
+                Ambient        = Lighting.Ambient,
+                OutdoorAmbient = Lighting.OutdoorAmbient,
+            }
+        end
+        State.Fullbright = true
+        applyFullbright()
+    else
+        State.Fullbright = false
+        if LightOrig then
+            for prop, value in pairs(LightOrig) do
+                pcall(function()
+                    Lighting[prop] = value
+                end)
+            end
+            LightOrig = nil
+        end
+    end
+end
+
+local function setFov(state)
+    local cam = Workspace.CurrentCamera
+    if state then
+        if cam and not State.FovOn then
+            State.OrigFov = cam.FieldOfView
+        end
+        State.FovOn = true
+    else
+        if State.FovOn and cam then
+            cam.FieldOfView = State.OrigFov
+        end
+        State.FovOn = false
+    end
+end
+
+--------------------------------------------------------------------
+-- Loops do Player / Visual
+--------------------------------------------------------------------
+loop(RunService.Heartbeat, "Movement", function()
+    applyMovement()
+    if State.Fullbright then
+        applyFullbright()
+    end
 end)
 
-local rayChar    = nil
-local lastFilter = 0
+-- Antes da física: é aqui que a velocidade precisa estar certa
+loop(RunService.Stepped, "WalkSpeed", applyMovement)
 
--- Ignora o seu personagem E o dos outros jogadores (só paredes bloqueiam)
-local function refreshRayFilter(char)
-    local now = os.clock()
-    if rayChar == char and now - lastFilter < 1 then
+loop(RunService.RenderStepped, "FOV", function()
+    if not State.FovOn then
         return
     end
-    rayChar    = char
-    lastFilter = now
-
-    local list = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr.Character then
-            list[#list + 1] = plr.Character
-        end
-    end
-    rayParams.FilterDescendantsInstances = list
-end
-
--- Lança 3 raios (centro + ombros). Retorna quanto dá pra andar e a
--- normal da parede mais próxima (nil se o caminho está livre).
-local function castWall(origin, dir, dist)
-    local side  = dir:Cross(UP)
-    local reach = dist + WALL_PADDING
-    local allowed, normal = dist, nil
-
-    for i = 1, #RAY_OFFSETS do
-        local from = origin + side * (RAY_OFFSETS[i] * RAY_SPREAD)
-        local hit  = Workspace:Raycast(from, dir * reach, rayParams)
-        if hit then
-            local free = max(hit.Distance - WALL_PADDING, 0)
-            if free < allowed then
-                allowed, normal = free, hit.Normal
-            end
-        end
-    end
-
-    return allowed, normal
-end
-
-local function cframeStep(dt)
-    if not State.CFrameSpeed then
-        return
-    end
-
-    local hum, root = getRig()
-    if not hum or not root or hum.Health <= 0 or hum.Sit or root.Anchored then
-        return
-    end
-
-    local walk = hum.WalkSpeed
-    if walk <= 0 then
-        return -- personagem travado pelo jogo (stun, cutscene...)
-    end
-
-    local dir = hum.MoveDirection
-    local mag = dir.Magnitude
-    if mag < 0.01 then
-        return
-    end
-
-    local extra = State.Speed - walk
-    if extra <= 0 then
-        return
-    end
-
-    local unit = dir / mag
-    local dist = extra * min(dt, 0.1) * min(mag, 1)
-    local step = unit * dist
-
-    -- Wall Check: encurta o passo e desliza ao longo da parede
-    if State.WallCheck then
-        refreshRayFilter(Rig.Char)
-
-        local origin = root.Position
-        local allowed, normal = castWall(origin, unit, dist)
-        step = unit * allowed
-
-        if normal then
-            local rest  = dist - allowed
-            local slide = unit - normal * unit:Dot(normal)
-            slide = Vector3.new(slide.X, 0, slide.Z)
-
-            local slideMag = slide.Magnitude
-            if slideMag > 0.05 and rest > 0.001 then
-                local slideDir = slide / slideMag
-                local slideOk  = castWall(origin + step, slideDir, rest * slideMag)
-                step = step + slideDir * slideOk
-            end
-        end
-    end
-
-    if step.Magnitude > 0.001 then
-        root.CFrame = root.CFrame + step
-    end
-end
-
-connect(RunService.Heartbeat, function(dt)
-    local ok, err = pcall(cframeStep, dt)
-    if not ok then
-        warnOnce("CFrame Speed", err)
+    local cam = Workspace.CurrentCamera
+    if cam and cam.FieldOfView ~= State.Fov then
+        cam.FieldOfView = State.Fov
     end
 end)
 
---------------------------------------------------------------------
--- Player: Infinite Jump
---------------------------------------------------------------------
+-- Infinite Jump
 connect(UserInputService.JumpRequest, function()
     if not State.InfiniteJump then
         return
@@ -392,6 +501,254 @@ connect(UserInputService.JumpRequest, function()
     if hum and hum.Health > 0 then
         hum:ChangeState(Enum.HumanoidStateType.Jumping)
     end
+end)
+
+--------------------------------------------------------------------
+-- Punch Jump: depois de X socos (M1) seguidos o personagem pula
+--------------------------------------------------------------------
+local PUNCH_BTN_FILE = "Buk/PunchButton.txt"
+
+local Punch = {
+    Count       = 0,
+    LastHit     = 0,
+    LastJump    = 0,
+    Needed      = 3,     -- quantos socos até pular
+    Window      = 1,     -- segundos máximos entre um soco e o outro
+    Calibrating = false,
+    CalToken    = 0,
+    ButtonPath  = nil,   -- caminho do botão de soco (celular)
+}
+
+local function loadPunchButton()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then
+        return
+    end
+    local ok, text = pcall(function()
+        if isfile(PUNCH_BTN_FILE) then
+            return readfile(PUNCH_BTN_FILE)
+        end
+        return nil
+    end)
+    if ok and type(text) == "string" and text ~= "" then
+        Punch.ButtonPath = text
+    end
+end
+
+local function savePunchButton()
+    if type(writefile) ~= "function" or not Punch.ButtonPath then
+        return
+    end
+    pcall(function()
+        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("Buk") then
+            makefolder("Buk")
+        end
+        writefile(PUNCH_BTN_FILE, Punch.ButtonPath)
+    end)
+end
+
+loadPunchButton()
+
+-- Caminho do objeto dentro do PlayerGui (ex.: "Hotbar/Buttons/M1")
+local function guiPath(obj, root)
+    local parts = {}
+    while obj and obj ~= root do
+        table.insert(parts, 1, obj.Name)
+        obj = obj.Parent
+    end
+    return table.concat(parts, "/")
+end
+
+local function guiHitsAt(position)
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not pg then
+        return {}, nil
+    end
+    local ok, hits = pcall(function()
+        return pg:GetGuiObjectsAtPosition(position.X, position.Y)
+    end)
+    return (ok and hits) or {}, pg
+end
+
+local function isOurs(obj)
+    return obj:FindFirstAncestor("TouchGui") ~= nil -- joystick e botão de pulo do Roblox
+        or obj:FindFirstAncestor("BukLockOn") ~= nil
+end
+
+-- O toque caiu no botão de soco do jogo?
+local function touchedPunchButton(position)
+    local hits, pg = guiHitsAt(position)
+    if not pg then
+        return false
+    end
+
+    if Punch.ButtonPath then
+        for _, obj in ipairs(hits) do
+            if guiPath(obj, pg) == Punch.ButtonPath then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- Sem calibrar: qualquer botão do jogo conta (pode pegar skills também)
+    for _, obj in ipairs(hits) do
+        if obj:IsA("GuiButton") and not isOurs(obj) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Calibração: o próximo toque num botão do jogo vira o "botão de soco"
+local function calibrateWith(position)
+    local hits, pg = guiHitsAt(position)
+    if not pg then
+        return false
+    end
+
+    local cam    = Workspace.CurrentCamera
+    local screen = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    local pick   = nil
+
+    for _, obj in ipairs(hits) do
+        if obj:IsA("GuiButton") and not isOurs(obj) then
+            pick = obj
+            break
+        end
+    end
+    if not pick then
+        for _, obj in ipairs(hits) do
+            local size = obj.AbsoluteSize
+            if not isOurs(obj) and size.X < screen.X * 0.4 and size.Y < screen.Y * 0.4 then
+                pick = obj
+                break
+            end
+        end
+    end
+    if not pick then
+        return false
+    end
+
+    Punch.ButtonPath  = guiPath(pick, pg)
+    Punch.Calibrating = false
+    savePunchButton()
+    notify("Botão de soco salvo: " .. pick.Name, "check", 3)
+    return true
+end
+
+local function startPunchCalibration()
+    Punch.Calibrating = true
+    Punch.CalToken    = Punch.CalToken + 1
+    local token = Punch.CalToken
+    notify("Feche o menu e toque no botão de soco (M1) do jogo. Você tem 15 segundos.", "info", 6)
+    task.delay(15, function()
+        if Punch.Calibrating and Punch.CalToken == token then
+            Punch.Calibrating = false
+            notify("Tempo esgotado. Tente de novo.", "x", 3)
+        end
+    end)
+end
+
+local BLOCKED_STATES = {
+    [Enum.HumanoidStateType.Dead]     = true,
+    [Enum.HumanoidStateType.Seated]   = true,
+    [Enum.HumanoidStateType.Physics]  = true,
+    [Enum.HumanoidStateType.Ragdoll]  = true,
+}
+
+local function punchJump()
+    local hum = getRig()
+    if not hum or hum.Health <= 0 then
+        return
+    end
+    if os.clock() - Punch.LastJump < 0.35 then
+        return
+    end
+    if BLOCKED_STATES[hum:GetState()] then
+        return
+    end
+    -- só pula no chão (com o Infinite Jump ligado pula até no ar)
+    if hum.FloorMaterial == Enum.Material.Air and not State.InfiniteJump then
+        return
+    end
+
+    Punch.LastJump = os.clock()
+
+    -- Se o jogo zerou o pulo durante o soco, usa um valor normal só nesse pulo
+    local prop     = hum.UseJumpPower and "JumpPower" or "JumpHeight"
+    local fallback = hum.UseJumpPower and 50 or 7.2
+    local original = hum[prop]
+    local forced   = original <= 0
+    if forced then
+        pcall(function()
+            hum[prop] = fallback
+        end)
+    end
+
+    hum:ChangeState(Enum.HumanoidStateType.Jumping)
+
+    if forced then
+        task.delay(0.15, function()
+            pcall(function()
+                hum[prop] = original
+            end)
+        end)
+    end
+end
+
+local function registerPunch()
+    if not State.PunchJump then
+        return
+    end
+    local now = os.clock()
+    if now - Punch.LastHit > Punch.Window then
+        Punch.Count = 0
+    end
+    Punch.LastHit = now
+    Punch.Count   = Punch.Count + 1
+
+    if Punch.Count >= Punch.Needed then
+        Punch.Count = 0
+        punchJump()
+    end
+end
+
+connect(UserInputService.InputBegan, function(input, processed)
+    local kind = input.UserInputType
+    local isTouch = kind == Enum.UserInputType.Touch
+    local isClick = kind == Enum.UserInputType.MouseButton1
+    if not isTouch and not isClick then
+        return
+    end
+
+    local ok, err = pcall(function()
+        if Punch.Calibrating then
+            if isTouch or processed then
+                calibrateWith(input.Position)
+            end
+            return
+        end
+
+        if not State.PunchJump then
+            return
+        end
+
+        if isClick then
+            if not processed then -- clique no mundo, não em botão/chat
+                registerPunch()
+            end
+        elseif touchedPunchButton(input.Position) then
+            registerPunch()
+        end
+    end)
+    if not ok then
+        warnOnce("PunchJump", err)
+    end
+end)
+
+-- Zera a contagem ao respawnar
+connect(LocalPlayer.CharacterAdded, function()
+    Punch.Count = 0
 end)
 
 --------------------------------------------------------------------
@@ -780,512 +1137,594 @@ local function setESP(key, state)
 end
 
 --------------------------------------------------------------------
--- Racket Rivals: Auto Hit (teleporta onde a bola vai cair e rebate)
+-- Lock On (botão na tela: trava no player mais perto)
 --------------------------------------------------------------------
--- Como funciona:
---   1) acha a bola (por nome) e acompanha a velocidade dela
---   2) descobre onde ela vai cair: pela marcação do jogo (se você
---      colocar o nome em "Marker Name") ou calculando a queda
---   3) quando a bola está descendo e baixa o bastante, teleporta
---      para debaixo dela e dá a batida quando ela chega perto
-local Racket = {
-    AutoHit    = false,
-    AutoSwing  = true,
-    SwingMode  = "Auto", -- Auto | Tool | Click | Key
-    SwingKey   = "E",
-    TpHeight   = 30,     -- teleporta quando a bola está abaixo dessa altura
-    SwingRange = 12,     -- bate quando a bola está a essa distância
-    MaxDist    = 60,     -- ignora bola que cai mais longe que isso
-    BallList   = { "shuttle", "birdie", "bird", "ball" },
-    MarkerList = {},     -- vazio = não usa marcação, só calcula a queda
-    Candidates = {},     -- bolas encontradas
-    Markers    = {},     -- marcações encontradas
-    Tracked    = nil,
-    LastPos    = Vector3.new(0, 0, 0),
-    Vel        = Vector3.new(0, 0, 0),
-    LastSwing  = -math.huge,
-    LastScan   = -math.huge,
-    Scanning   = false,
+-- * Um botão "LOCK ON" fica na tela (dá pra arrastar).
+-- * Toque: escolhe o alvo (mais perto de você ou do centro da tela)
+--   e trava nele. Toque de novo para soltar.
+-- * Modo Camera: a câmera mira no alvo (com Camera Height).
+--   Modo Stick: o seu personagem gruda atrás do alvo.
+-- * "Lock Button Position" trava o botão no lugar.
+-- * Nenhum clique ou tecla virtual é enviado.
+local Lock = {
+    Mode       = "Camera",   -- Camera | Stick
+    Select     = "Nearest",  -- Nearest | Closest To Center
+    Part       = "Head",     -- Head | Body
+    MaxDist    = 200,
+    Smooth     = 0,          -- 0 = trava seco | 0.9 = bem suave
+    StickDist  = 4,          -- distância atrás do alvo no modo Stick
+    PosLocked  = false,      -- trava de posição do botão
+    BtnSize    = 80,
+    CamHeight  = 5,          -- sobe a câmera (studs) enquanto trava
+    ShowDot    = true,       -- ponto em cima do alvo (estilo GTA)
+    DotSize    = 4,          -- ponto bem pequeno (px)
+    Target     = nil,
+    Gui        = nil,
+    Button     = nil,
+    Stroke     = nil,
+    Dot        = nil,
+    Label      = nil,
+    Scale      = nil,
+    Parts      = {},
+    PosX       = 0,
+    PosY       = 0,
 }
 
-local DEFAULT_BALL_WORDS = { "shuttle", "birdie", "bird", "ball" }
-local REPORT_WORDS = {
-    "shuttle", "birdie", "bird", "ball", "marker", "indicator",
-    "landing", "target", "shadow", "predict", "spot",
-}
+local LOCK_POS_FILE  = "Buk/LockButton.txt"
+local LOCK_STEP_NAME = "Buk_LockOn"
 
-local VIM = nil
-pcall(function()
-    VIM = game:GetService("VirtualInputManager")
-end)
-
-local groundParams = RaycastParams.new()
-groundParams.FilterType = Enum.RaycastFilterType.Exclude
-local groundBall   = nil
-local groundStamp  = 0
-
--- "Shuttle, Ball" -> { "shuttle", "ball" }
-local function parseNames(text)
-    local list = {}
-    for piece in string.gmatch(tostring(text or ""), "[^,]+") do
-        local clean = string.lower(string.match(piece, "^%s*(.-)%s*$"))
-        if clean ~= "" then
-            list[#list + 1] = clean
-        end
+-- Parte do alvo que a câmera mira
+local function lockPartOf(char)
+    if Lock.Part == "Head" then
+        return char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
     end
-    return list
+    return char:FindFirstChild("HumanoidRootPart")
+        or char:FindFirstChild("UpperTorso")
+        or char:FindFirstChild("Torso")
 end
 
-local function nameMatches(name, words)
-    if #words == 0 then
-        return false
-    end
-    local lower = string.lower(name)
-    for i = 1, #words do
-        if string.find(lower, words[i], 1, true) then
-            return true
-        end
-    end
-    return false
-end
-
-local function inCharacter(inst)
-    for _, plr in ipairs(Players:GetPlayers()) do
-        local char = plr.Character
-        if char and inst:IsDescendantOf(char) then
-            return true
-        end
-    end
-    return false
-end
-
-local function toPart(inst)
-    if inst:IsA("BasePart") then
-        return inst
-    end
-    if inst:IsA("Model") then
-        return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
-    end
-    return nil
-end
-
-local function considerBall(inst)
-    if not (inst:IsA("BasePart") or inst:IsA("Model")) then
-        return
-    end
-    if not nameMatches(inst.Name, Racket.BallList) then
-        return
-    end
-    if nameMatches(inst.Name, Racket.MarkerList) then
-        return -- é a marcação, não a bola
-    end
-    local part = toPart(inst)
-    if not part then
-        return
-    end
-    local s = part.Size
-    if max(s.X, s.Y, s.Z) > 6 then
-        return -- grande demais para ser a bola
-    end
-    if inCharacter(inst) then
-        return
-    end
-    Racket.Candidates[part] = true
-end
-
-local function considerMarker(inst)
-    if #Racket.MarkerList == 0 then
-        return
-    end
-    if not (inst:IsA("BasePart") or inst:IsA("Model")) then
-        return
-    end
-    if not nameMatches(inst.Name, Racket.MarkerList) then
-        return
-    end
-    local part = toPart(inst)
-    if not part then
-        return
-    end
-    local s = part.Size
-    if max(s.X, s.Y, s.Z) > 30 then
-        return
-    end
-    if inCharacter(inst) then
-        return
-    end
-    Racket.Markers[part] = true
-end
-
--- Procura a bola/marcação no Workspace sem travar o jogo
-local function scanWorkspaceAsync()
-    if Racket.Scanning then
-        return
-    end
-    Racket.Scanning = true
-    Racket.LastScan = os.clock()
-
-    task.spawn(function()
-        local ok, err = pcall(function()
-            local list = Workspace:GetDescendants()
-            for i = 1, #list do
-                considerBall(list[i])
-                considerMarker(list[i])
-                if i % 4000 == 0 then
-                    task.wait()
-                end
-            end
-        end)
-        if not ok then
-            warnOnce("Auto Hit scan", err)
-        end
-        Racket.Scanning = false
-        Racket.LastScan = os.clock()
-    end)
-end
-
-local function resetDetection()
-    Racket.Candidates = {}
-    Racket.Markers    = {}
-    Racket.Tracked    = nil
-    Racket.LastScan   = -math.huge
-end
-
-local function pickBall(root)
-    local best, bestDist = nil, math.huge
-    for part in pairs(Racket.Candidates) do
-        if part.Parent == nil or not part:IsDescendantOf(Workspace) then
-            Racket.Candidates[part] = nil
-        else
-            local d = (part.Position - root.Position).Magnitude
-            if d < bestDist then
-                best, bestDist = part, d
-            end
-        end
-    end
-    return best
-end
-
--- Marcação mais próxima da bola (só quando o nome foi informado)
-local function pickMarker(bpos)
-    local best, bestDist = nil, math.huge
-    for part in pairs(Racket.Markers) do
-        if part.Parent == nil or not part:IsDescendantOf(Workspace) then
-            Racket.Markers[part] = nil
-        else
-            local p = part.Position
-            local dx, dz = p.X - bpos.X, p.Z - bpos.Z
-            local d = dx * dx + dz * dz
-            if d < bestDist then
-                best, bestDist = part, d
-            end
-        end
-    end
-    return best
-end
-
--- Velocidade da bola: usa a do Roblox e, se vier zerada
--- (bola movida por script), usa a calculada pelo deslocamento
-local function trackBall(part, dt)
-    if Racket.Tracked ~= part then
-        Racket.Tracked = part
-        Racket.LastPos = part.Position
-        Racket.Vel     = Vector3.new(0, 0, 0)
-        return
-    end
-    local pos = part.Position
-    if dt > 0 then
-        local raw = (pos - Racket.LastPos) / dt
-        Racket.Vel = Racket.Vel:Lerp(raw, 0.5)
-    end
-    Racket.LastPos = pos
-end
-
-local function ballVelocity(part)
-    local v = part.AssemblyLinearVelocity
-    if v.Magnitude < 0.5 then
-        v = Racket.Vel
-    end
-    return v
-end
-
--- Calcula onde a bola vai tocar o chão (queda com gravidade)
-local function predictLanding(ball, pos, vel)
-    local now = os.clock()
-    if groundBall ~= ball or now - groundStamp > 0.5 then
-        groundBall  = ball
-        groundStamp = now
-        local list = { ball }
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr.Character then
-                list[#list + 1] = plr.Character
-            end
-        end
-        groundParams.FilterDescendantsInstances = list
-    end
-
-    local groundY = pos.Y - 10
-    local hit = Workspace:Raycast(pos, Vector3.new(0, -1000, 0), groundParams)
-    if hit then
-        groundY = hit.Position.Y
-    end
-
-    local g = Workspace.Gravity
-    local h = max(pos.Y - groundY, 0)
-    local t = 0
-    if g > 1 then
-        t = (vel.Y + math.sqrt(vel.Y * vel.Y + 2 * g * h)) / g
-    elseif vel.Y < -0.5 then
-        t = h / -vel.Y
-    end
-    t = clamp(t, 0, 5)
-
-    return Vector3.new(pos.X + vel.X * t, groundY, pos.Z + vel.Z * t)
-end
-
---------------------------------------------------------------------
--- Batida
---------------------------------------------------------------------
-local function activateTool()
-    local char = Rig.Char
+-- Jogador vivo e com a parte necessária? Retorna humanoid e parte
+local function lockAlive(plr)
+    local char = plr.Character
     if not char then
-        return false
+        return nil, nil
     end
-    local tool = char:FindFirstChildOfClass("Tool")
-    if not tool then
-        return false
+    local hum  = char:FindFirstChildOfClass("Humanoid")
+    local part = lockPartOf(char)
+    if not hum or hum.Health <= 0 or not part then
+        return nil, nil
     end
-    local ok = pcall(function()
-        tool:Activate()
-    end)
-    return ok
+    return hum, part
 end
 
-local function clickScreen()
-    if type(mouse1click) == "function" then
-        pcall(mouse1click)
-        return
-    end
-    if not VIM then
-        return
-    end
-    local cam  = Workspace.CurrentCamera
-    local size = cam and cam.ViewportSize or Vector2.new(800, 600)
-    local x, y = size.X / 2, size.Y / 2
-    pcall(function()
-        VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
-        VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
-    end)
-end
-
-local function parseKey(text)
-    local clean = string.gsub(tostring(text or ""), "%s", "")
-    if clean == "" then
+local function pickLockTarget()
+    local _, root = getRig()
+    if not root then
         return nil
     end
-    local tries = {
-        clean,
-        string.upper(clean),
-        string.upper(string.sub(clean, 1, 1)) .. string.lower(string.sub(clean, 2)),
-    }
-    for _, name in ipairs(tries) do
-        local ok, key = pcall(function()
-            return Enum.KeyCode[name]
-        end)
-        if ok and key then
-            return key
-        end
-    end
-    return nil
-end
 
-local function pressKey()
-    if not VIM then
-        return
-    end
-    local key = parseKey(Racket.SwingKey)
-    if not key then
-        return
-    end
-    pcall(function()
-        VIM:SendKeyEvent(true, key, false, game)
-    end)
-    task.delay(0.04, function()
-        pcall(function()
-            VIM:SendKeyEvent(false, key, false, game)
-        end)
-    end)
-end
+    local cam = Workspace.CurrentCamera
+    local best, bestScore = nil, math.huge
 
-local function doSwing()
-    local mode = Racket.SwingMode
-    if mode == "Tool" then
-        activateTool()
-    elseif mode == "Click" then
-        clickScreen()
-    elseif mode == "Key" then
-        pressKey()
-    else -- Auto: usa a ferramenta equipada; se não houver, clica
-        if not activateTool() then
-            clickScreen()
-        end
-    end
-end
-
---------------------------------------------------------------------
--- Loop principal
---------------------------------------------------------------------
-local function racketStep(dt)
-    if not Racket.AutoHit then
-        return
-    end
-
-    local hum, root = getRig()
-    if not hum or not root or hum.Health <= 0 or hum.Sit or root.Anchored then
-        return
-    end
-
-    local now = os.clock()
-
-    local ball = pickBall(root)
-    if not ball then
-        if not Racket.Scanning and now - Racket.LastScan > 4 then
-            scanWorkspaceAsync()
-        end
-        return
-    end
-
-    trackBall(ball, dt)
-
-    -- espera um pouco depois de cada batida
-    if now - Racket.LastSwing < 0.7 then
-        return
-    end
-
-    local bpos = ball.Position
-    local vel  = ballVelocity(ball)
-
-    -- só age quando a bola está caindo
-    if vel.Y > -0.5 then
-        return
-    end
-
-    local marker  = pickMarker(bpos)
-    local landing = marker and marker.Position or predictLanding(ball, bpos, vel)
-
-    -- ainda está alta demais: espera descer mais
-    if bpos.Y - landing.Y > Racket.TpHeight then
-        return
-    end
-
-    -- cai longe demais (provavelmente o lado do adversário)
-    local mine = root.Position
-    local dx, dz = landing.X - mine.X, landing.Z - mine.Z
-    if math.sqrt(dx * dx + dz * dz) > Racket.MaxDist then
-        return
-    end
-
-    -- teleporta para debaixo da bola (mantém sua altura e direção)
-    if dx * dx + dz * dz > 2.25 then
-        root.CFrame = CFrame.new(landing.X, mine.Y, landing.Z) * (root.CFrame - root.CFrame.Position)
-    end
-
-    -- bate quando a bola chega perto
-    if Racket.AutoSwing and (ball.Position - root.Position).Magnitude <= Racket.SwingRange then
-        Racket.LastSwing = now
-        doSwing()
-    end
-end
-
-connect(RunService.Heartbeat, function(dt)
-    local ok, err = pcall(racketStep, dt)
-    if not ok then
-        warnOnce("Auto Hit", err)
-    end
-end)
-
--- Bola/marcação que aparecem depois (nova rodada, novo saque)
-connect(Workspace.DescendantAdded, function(inst)
-    if not Racket.AutoHit then
-        return
-    end
-    local isBall   = nameMatches(inst.Name, Racket.BallList)
-    local isMarker = nameMatches(inst.Name, Racket.MarkerList)
-    if isBall or isMarker then
-        task.defer(function()
-            considerBall(inst)
-            considerMarker(inst)
-        end)
-    end
-end)
-
---------------------------------------------------------------------
--- Scan: lista objetos com cara de bola/marcação (ajuda a achar o nome)
---------------------------------------------------------------------
-local function scanReport()
-    notify("Procurando objetos da bola...", "search", 2)
-
-    task.spawn(function()
-        local lines, names, seen = {}, {}, {}
-        local list = Workspace:GetDescendants()
-
-        for i = 1, #list do
-            local inst = list[i]
-            if (inst:IsA("BasePart") or inst:IsA("Model"))
-                and nameMatches(inst.Name, REPORT_WORDS)
-                and not inCharacter(inst) then
-                local parentName = inst.Parent and inst.Parent.Name or "?"
-                local key = inst.Name .. "|" .. inst.ClassName .. "|" .. parentName
-                if not seen[key] then
-                    seen[key] = true
-                    lines[#lines + 1] = inst.Name .. " [" .. inst.ClassName .. "] em " .. parentName
-                    if not seen["n|" .. inst.Name] then
-                        seen["n|" .. inst.Name] = true
-                        names[#names + 1] = inst.Name
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local hum, part = lockAlive(plr)
+            if hum then
+                local dist = (part.Position - root.Position).Magnitude
+                if dist <= Lock.MaxDist then
+                    local score = dist
+                    if Lock.Select == "Closest To Center" then
+                        score = nil
+                        if cam then
+                            local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+                            if onScreen then
+                                local vs = cam.ViewportSize
+                                local dx, dy = sp.X - vs.X / 2, sp.Y - vs.Y / 2
+                                score = math.sqrt(dx * dx + dy * dy)
+                            end
+                        end
+                    end
+                    if score and score < bestScore then
+                        best, bestScore = plr, score
                     end
                 end
             end
-            if i % 4000 == 0 then
-                task.wait()
+        end
+    end
+
+    return best
+end
+
+--------------------------------------------------------------------
+-- Visual do botão
+--------------------------------------------------------------------
+-- Cores do botão: parado (branco) e travado (verde)
+local LOCK_IDLE_ACCENT = Color3.fromRGB(255, 255, 255)
+local LOCK_IDLE_BG     = Color3.fromRGB(14, 14, 18)
+local LOCK_ON_ACCENT   = Color3.fromRGB(80, 255, 120)
+local LOCK_ON_BG       = Color3.fromRGB(8, 28, 14)
+
+local function tweenProps(obj, props, time)
+    local ok = pcall(function()
+        TweenService:Create(
+            obj,
+            TweenInfo.new(time or 0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+            props
+        ):Play()
+    end)
+    if not ok then
+        for key, value in pairs(props) do
+            pcall(function()
+                obj[key] = value
+            end)
+        end
+    end
+end
+
+local function updateLockButton()
+    local btn = Lock.Button
+    if not btn then
+        return
+    end
+
+    local locked = Lock.Target ~= nil
+    local accent = locked and LOCK_ON_ACCENT or LOCK_IDLE_ACCENT
+
+    if Lock.Label then
+        if locked then
+            local name = tostring(Lock.Target.DisplayName or Lock.Target.Name)
+            Lock.Label.Text = string.sub(name, 1, 9)
+        else
+            Lock.Label.Text = "LOCK ON"
+        end
+        tweenProps(Lock.Label, { TextColor3 = accent })
+    end
+
+    tweenProps(btn, { BackgroundColor3 = locked and LOCK_ON_BG or LOCK_IDLE_BG })
+
+    if Lock.Stroke then
+        tweenProps(Lock.Stroke, { Color = accent, Transparency = locked and 0 or 0.45 })
+    end
+
+    for _, part in ipairs(Lock.Parts) do
+        if part:IsA("UIStroke") then
+            tweenProps(part, { Color = accent })
+        else
+            tweenProps(part, { BackgroundColor3 = accent })
+        end
+    end
+end
+
+local function resizeLockDot(size)
+    Lock.DotSize = size
+    if Lock.Dot then
+        Lock.Dot.Size = UDim2.fromOffset(size, size)
+    end
+end
+
+local function hideLockDot()
+    if Lock.Dot then
+        Lock.Dot.Visible = false
+    end
+end
+
+-- Põe o ponto na posição do alvo na tela
+local function updateLockDot(part)
+    local dot = Lock.Dot
+    if not dot then
+        return
+    end
+    local cam = Workspace.CurrentCamera
+    if not Lock.ShowDot or not cam then
+        dot.Visible = false
+        return
+    end
+    local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+    if onScreen then
+        dot.Position = UDim2.fromOffset(sp.X, sp.Y)
+        dot.Visible  = true
+    else
+        dot.Visible = false
+    end
+end
+
+local function releaseLock()
+    Lock.Target = nil
+    hideLockDot()
+    updateLockButton()
+end
+
+local function toggleLock()
+    if Lock.Target then
+        releaseLock()
+        return
+    end
+
+    local plr = pickLockTarget()
+    if not plr then
+        notify("Nenhum jogador por perto.", "x", 2)
+        return
+    end
+
+    Lock.Target = plr
+    updateLockButton()
+end
+
+--------------------------------------------------------------------
+-- Posição do botão (arrastar + salvar)
+--------------------------------------------------------------------
+local function clampLockPos(x, y)
+    local size = Lock.Gui and Lock.Gui.AbsoluteSize or Vector2.new(1280, 720)
+    local s = Lock.BtnSize
+    return clamp(x, 0, max(size.X - s, 0)), clamp(y, 0, max(size.Y - s, 0))
+end
+
+local function setLockPos(x, y)
+    x, y = clampLockPos(x, y)
+    Lock.PosX, Lock.PosY = x, y
+    if Lock.Button then
+        -- (x, y) é o canto de cima à esquerda; o botão usa o centro como âncora
+        local half = Lock.BtnSize / 2
+        Lock.Button.Position = UDim2.fromOffset(x + half, y + half)
+    end
+end
+
+local function saveLockPos()
+    if type(writefile) ~= "function" then
+        return
+    end
+    pcall(function()
+        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("Buk") then
+            makefolder("Buk")
+        end
+        writefile(LOCK_POS_FILE, string.format("%d,%d", floor(Lock.PosX + 0.5), floor(Lock.PosY + 0.5)))
+    end)
+end
+
+local function loadLockPos()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then
+        return nil, nil
+    end
+    local ok, text = pcall(function()
+        if isfile(LOCK_POS_FILE) then
+            return readfile(LOCK_POS_FILE)
+        end
+        return nil
+    end)
+    if ok and type(text) == "string" then
+        local x, y = string.match(text, "^%s*(-?%d+)%s*,%s*(-?%d+)")
+        if x and y then
+            return tonumber(x), tonumber(y)
+        end
+    end
+    return nil, nil
+end
+
+-- Coloca o ScreenGui onde o jogo não enxerga (ou no PlayerGui como plano B)
+local function mountLockGui(gui)
+    if type(gethui) == "function" then
+        local ok, holder = pcall(gethui)
+        if ok and holder then
+            local placed = pcall(function()
+                gui.Parent = holder
+            end)
+            if placed and gui.Parent then
+                return true
             end
         end
+    end
 
-        for i = 1, min(#lines, 150) do
-            print("[Buk Scan] " .. lines[i])
+    local okCore = pcall(function()
+        gui.Parent = game:GetService("CoreGui")
+    end)
+    if okCore and gui.Parent then
+        return true
+    end
+
+    local okPlayer = pcall(function()
+        gui.Parent = LocalPlayer:WaitForChild("PlayerGui", 5)
+    end)
+    return okPlayer and gui.Parent ~= nil
+end
+
+local function buildLockButton()
+    local gui = Instance.new("ScreenGui")
+    gui.Name           = "BukLockOn"
+    gui.ResetOnSpawn   = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder   = 999
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    if not mountLockGui(gui) then
+        warnOnce("Lock On", "não consegui criar o botão na tela")
+        pcall(function()
+            gui:Destroy()
+        end)
+        return
+    end
+    Lock.Gui   = gui
+    Lock.Parts = {}
+
+    -- Botão: quadrado arredondado escuro. A borda muda de cor ao travar.
+    -- (âncora no centro: o "clique" encolhe a partir do meio)
+    local btn = Instance.new("TextButton")
+    btn.Name                   = "Lock"
+    btn.AutoButtonColor        = false
+    btn.AnchorPoint            = Vector2.new(0.5, 0.5)
+    btn.Size                   = UDim2.fromOffset(Lock.BtnSize, Lock.BtnSize)
+    btn.BackgroundColor3       = LOCK_IDLE_BG
+    btn.BackgroundTransparency = 0.15
+    btn.BorderSizePixel        = 0
+    btn.Text                   = ""
+    btn.Parent                 = gui
+    Lock.Button = btn
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0.28, 0)
+    corner.Parent = btn
+
+    local stroke = Instance.new("UIStroke")
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    stroke.Thickness       = 2
+    stroke.Transparency    = 0.45
+    stroke.Color           = LOCK_IDLE_ACCENT
+    stroke.Parent          = btn
+    Lock.Stroke = stroke
+
+    -- leve degradê (mais claro em cima, mais escuro embaixo)
+    local gradient = Instance.new("UIGradient")
+    gradient.Rotation = 90
+    gradient.Color    = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(175, 175, 185))
+    gradient.Parent   = btn
+
+    -- efeito de clique
+    local scale = Instance.new("UIScale")
+    scale.Scale  = 1
+    scale.Parent = btn
+    Lock.Scale   = scale
+
+    -- Ícone de mira: círculo + 4 traços + ponto no meio
+    local icon = Instance.new("Frame")
+    icon.Name                   = "Icon"
+    icon.BackgroundTransparency = 1
+    icon.AnchorPoint            = Vector2.new(0.5, 0.5)
+    icon.Position               = UDim2.fromScale(0.5, 0.38)
+    icon.Size                   = UDim2.fromScale(0.5, 0.5)
+    icon.Parent                 = btn
+
+    local ring = Instance.new("Frame")
+    ring.Name                   = "Ring"
+    ring.BackgroundTransparency = 1
+    ring.AnchorPoint            = Vector2.new(0.5, 0.5)
+    ring.Position               = UDim2.fromScale(0.5, 0.5)
+    ring.Size                   = UDim2.fromScale(0.62, 0.62)
+    ring.Parent                 = icon
+
+    local ringCorner = Instance.new("UICorner")
+    ringCorner.CornerRadius = UDim.new(1, 0)
+    ringCorner.Parent       = ring
+
+    local ringStroke = Instance.new("UIStroke")
+    ringStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    ringStroke.Thickness       = 2
+    ringStroke.Color           = LOCK_IDLE_ACCENT
+    ringStroke.Parent          = ring
+    table.insert(Lock.Parts, ringStroke)
+
+    local function addTick(ax, ay, sx, ox, sy, oy)
+        local tick = Instance.new("Frame")
+        tick.BorderSizePixel  = 0
+        tick.BackgroundColor3 = LOCK_IDLE_ACCENT
+        tick.AnchorPoint      = Vector2.new(ax, ay)
+        tick.Position         = UDim2.fromScale(ax, ay)
+        tick.Size             = UDim2.new(sx, ox, sy, oy)
+        tick.Parent           = icon
+        table.insert(Lock.Parts, tick)
+    end
+    addTick(0.5, 0,   0,    2, 0.26, 0) -- cima
+    addTick(0.5, 1,   0,    2, 0.26, 0) -- baixo
+    addTick(0,   0.5, 0.26, 0, 0,    2) -- esquerda
+    addTick(1,   0.5, 0.26, 0, 0,    2) -- direita
+
+    local center = Instance.new("Frame")
+    center.BorderSizePixel  = 0
+    center.BackgroundColor3 = LOCK_IDLE_ACCENT
+    center.AnchorPoint      = Vector2.new(0.5, 0.5)
+    center.Position         = UDim2.fromScale(0.5, 0.5)
+    center.Size             = UDim2.fromOffset(4, 4)
+    center.Parent           = icon
+
+    local centerCorner = Instance.new("UICorner")
+    centerCorner.CornerRadius = UDim.new(1, 0)
+    centerCorner.Parent       = center
+    table.insert(Lock.Parts, center)
+
+    -- Texto embaixo: "LOCK ON" ou o nome do alvo travado
+    local label = Instance.new("TextLabel")
+    label.Name                   = "Label"
+    label.BackgroundTransparency = 1
+    label.AnchorPoint            = Vector2.new(0.5, 0.5)
+    label.Position               = UDim2.fromScale(0.5, 0.82)
+    label.Size                   = UDim2.fromScale(0.86, 0.2)
+    label.Font                   = Enum.Font.GothamBold
+    label.Text                   = "LOCK ON"
+    label.TextColor3             = LOCK_IDLE_ACCENT
+    label.TextScaled             = true
+    label.Parent                 = btn
+    Lock.Label = label
+
+    local limit = Instance.new("UITextSizeConstraint")
+    limit.MinTextSize = 6
+    limit.MaxTextSize = 14
+    limit.Parent      = label
+
+    -- Ponto do lock: só uma bolinha branca, sem contorno
+    local dot = Instance.new("Frame")
+    dot.Name                   = "LockDot"
+    dot.AnchorPoint            = Vector2.new(0.5, 0.5)
+    dot.Size                   = UDim2.fromOffset(Lock.DotSize, Lock.DotSize)
+    dot.Position               = UDim2.fromOffset(0, 0)
+    dot.BackgroundColor3       = Color3.fromRGB(255, 255, 255)
+    dot.BackgroundTransparency = 0
+    dot.BorderSizePixel        = 0
+    dot.Active                 = false
+    dot.Visible                = false
+    dot.ZIndex                 = 5
+    dot.Parent                 = gui
+    Lock.Dot = dot
+
+    local dotCorner = Instance.new("UICorner")
+    dotCorner.CornerRadius = UDim.new(1, 0)
+    dotCorner.Parent       = dot
+
+    -- posição inicial: a salva, ou o meio da direita da tela
+    local sx, sy = loadLockPos()
+    if sx and sy then
+        setLockPos(sx, sy)
+    else
+        local size = gui.AbsoluteSize
+        setLockPos(size.X - Lock.BtnSize - 24, size.Y * 0.45)
+    end
+
+    -- Toque: abre/solta o lock. Arrastar: move o botão (se não estiver travado)
+    local pressInput, pressStart, btnStartX, btnStartY, dragged = nil, nil, 0, 0, false
+
+    connect(btn.InputBegan, function(input)
+        local t = input.UserInputType
+        if t == Enum.UserInputType.Touch or t == Enum.UserInputType.MouseButton1 then
+            pressInput = input
+            pressStart = input.Position
+            btnStartX, btnStartY = Lock.PosX, Lock.PosY
+            dragged = false
+            tweenProps(scale, { Scale = 0.92 }, 0.08)
         end
+    end)
 
-        if #lines == 0 then
-            notify("Não achei nada parecido com bola ou marcação. Entre numa partida e tente de novo.", "x", 5)
+    connect(UserInputService.InputChanged, function(input)
+        if not pressInput then
+            return
+        end
+        local t = input.UserInputType
+        if input ~= pressInput and t ~= Enum.UserInputType.MouseMovement then
             return
         end
 
-        local copied = false
-        if type(setclipboard) == "function" then
-            copied = pcall(setclipboard, table.concat(lines, "\n", 1, min(#lines, 150)))
+        local dx = input.Position.X - pressStart.X
+        local dy = input.Position.Y - pressStart.Y
+        if math.abs(dx) + math.abs(dy) > 12 then
+            dragged = true
         end
-
-        local preview = {}
-        for i = 1, min(#names, 6) do
-            preview[#preview + 1] = names[i]
+        if dragged and not Lock.PosLocked then
+            setLockPos(btnStartX + dx, btnStartY + dy)
         end
-
-        notify(
-            #lines .. " objetos: " .. table.concat(preview, ", ")
-                .. (copied and " (lista completa copiada)" or " (veja o console F9)"),
-            "check",
-            8
-        )
     end)
+
+    connect(UserInputService.InputEnded, function(input)
+        if not pressInput then
+            return
+        end
+        local sameMouse = pressInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseButton1
+        if input ~= pressInput and not sameMouse then
+            return
+        end
+
+        pressInput = nil
+        tweenProps(scale, { Scale = 1 }, 0.12)
+        if dragged then
+            if not Lock.PosLocked then
+                saveLockPos()
+            end
+        else
+            toggleLock()
+        end
+        dragged = false
+    end)
+
+    updateLockButton()
 end
+
+local function resizeLockButton(size)
+    Lock.BtnSize = size
+    if Lock.Button then
+        Lock.Button.Size = UDim2.fromOffset(size, size)
+        setLockPos(Lock.PosX, Lock.PosY) -- mantém dentro da tela
+    end
+end
+
+--------------------------------------------------------------------
+-- Loop do lock
+--------------------------------------------------------------------
+local function lockStep()
+    local plr = Lock.Target
+    if not plr then
+        return
+    end
+
+    local hum, part = lockAlive(plr)
+    local myHum, root = getRig()
+
+    -- alvo morreu/saiu ou você morreu: solta
+    if not hum or not myHum or not root or myHum.Health <= 0 then
+        releaseLock()
+        return
+    end
+
+    if (part.Position - root.Position).Magnitude > Lock.MaxDist * 1.5 then
+        releaseLock()
+        return
+    end
+
+    local cam = Workspace.CurrentCamera
+
+    if Lock.Mode == "Stick" then
+        local theirRoot = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+        if theirRoot then
+            root.CFrame = theirRoot.CFrame * CFrame.new(0, 0, Lock.StickDist)
+            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        end
+    elseif cam then
+        -- sobe a câmera e continua olhando para o alvo
+        local from  = cam.CFrame.Position + Vector3.new(0, Lock.CamHeight, 0)
+        local goal  = CFrame.new(from, part.Position)
+        local alpha = 1 - Lock.Smooth
+        if alpha >= 1 then
+            cam.CFrame = goal
+        else
+            cam.CFrame = cam.CFrame:Lerp(goal, alpha)
+        end
+    end
+
+    updateLockDot(part)
+end
+
+-- Depois da câmera padrão do Roblox, para a nossa mira valer
+RunService:BindToRenderStep(LOCK_STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
+    local ok, err = pcall(lockStep)
+    if not ok then
+        warnOnce("Lock On", err)
+    end
+end)
+
+buildLockButton()
 
 --------------------------------------------------------------------
 -- Unload (limpa tudo e fecha a janela)
 --------------------------------------------------------------------
 local function Cleanup()
-    Ready              = false
-    State.CFrameSpeed  = false
+    Ready = false
+
+    -- desliga tudo e devolve os valores originais do jogo
+    State.WalkSpeedOn  = false
     State.InfiniteJump = false
-    Racket.AutoHit     = false
+    State.PunchJump    = false
+    Punch.Calibrating  = false
+    Hook.On            = false
+    pcall(restoreSpeed)
+    pcall(setFullbright, false)
+    pcall(setFov, false)
+    disconnectOrig()
+
     ESP.Name, ESP.Health, ESP.Tracer, ESP.Box = false, false, false, false
 
     for _, conn in ipairs(Connections) do
@@ -1296,6 +1735,18 @@ local function Cleanup()
     table.clear(Connections)
 
     clearESP()
+
+    Lock.Target = nil
+    pcall(function()
+        RunService:UnbindFromRenderStep(LOCK_STEP_NAME)
+    end)
+    if Lock.Gui then
+        pcall(function()
+            Lock.Gui:Destroy()
+        end)
+        Lock.Gui, Lock.Button, Lock.Stroke, Lock.Dot = nil, nil, nil, nil
+        Lock.Label, Lock.Scale, Lock.Parts = nil, nil, {}
+    end
 
     env.Buk_Unload = nil
 end
@@ -1335,7 +1786,7 @@ local function confirmUnload()
     local ok = pcall(function()
         Window:Dialog({
             Title   = "Unload Script",
-            Content = "Isso remove o Buk, desliga o ESP e fecha a janela. Deseja continuar?",
+            Content = "Isso remove o Buk, desliga tudo e fecha a janela. Deseja continuar?",
             Buttons = {
                 {
                     Title    = "Cancelar",
@@ -1370,19 +1821,15 @@ local function newSection(tab, title, icon)
     })
 end
 
--- Aba 1: Main (vazia) ---------------------------------------------
-Window:Tab({
-    Title = "Main",
-    Icon  = "house",
-    CustomEmptyPage = {
-        Icon     = "lucide:sparkles",
-        IconSize = 48,
-        Title    = "Nothing here yet",
-        Desc     = "Buk by Nobody",
-    },
-})
+-- Os dropdowns podem devolver texto ou tabela
+local function optionText(option)
+    if type(option) == "table" then
+        option = option.Title or option[1]
+    end
+    return type(option) == "string" and option or nil
+end
 
--- Aba 2: Player ----------------------------------------------------
+-- Aba 1: Player ----------------------------------------------------
 local PlayerTab = Window:Tab({
     Title = "Player",
     Icon  = "user",
@@ -1391,35 +1838,24 @@ local PlayerTab = Window:Tab({
 local SpeedSection = newSection(PlayerTab, "Speed", "gauge")
 
 SpeedSection:Toggle({
-    Title = "CFrame Speed",
-    Desc  = "Move o personagem pelo CFrame para andar mais rápido",
-    Flag  = "Player_CFrameSpeed",
+    Title = "WalkSpeed",
+    Desc  = "WalkSpeed de verdade: o jogo não consegue resetar a velocidade (volta ao normal ao desligar)",
+    Flag  = "Player_WalkSpeedOn",
     Value = false,
     Callback = function(state)
-        State.CFrameSpeed = state
+        setWalkSpeed(state)
         queueSave()
     end,
 })
 
 SpeedSection:Slider({
     Title = "Speed",
-    Desc  = "Velocidade total desejada (16 a 120)",
-    Flag  = "Player_Speed",
+    Desc  = "Velocidade de andar (o normal do Roblox é 16)",
+    Flag  = "Player_WalkSpeed",
     Step  = 1,
-    Value = { Min = 16, Max = 120, Default = 50 },
+    Value = { Min = 1, Max = 120, Default = 32 },
     Callback = function(value)
-        State.Speed = value
-        queueSave()
-    end,
-})
-
-SpeedSection:Toggle({
-    Title = "Wall Check",
-    Desc  = "Evita atravessar paredes com o CFrame Speed",
-    Flag  = "Player_WallCheck",
-    Value = true,
-    Callback = function(state)
-        State.WallCheck = state
+        State.WalkSpeed = clamp(value, 1, 120) -- config antiga com valor maior é cortada
         queueSave()
     end,
 })
@@ -1437,13 +1873,60 @@ JumpSection:Toggle({
     end,
 })
 
--- Aba 3: Esp -------------------------------------------------------
-local EspTab = Window:Tab({
-    Title = "Esp",
+local PunchSection = newSection(PlayerTab, "Punch Jump", "zap")
+
+PunchSection:Toggle({
+    Title = "Punch Jump",
+    Desc  = "Depois de alguns socos seguidos (M1) o personagem pula sozinho, igual ao TSB",
+    Flag  = "Player_PunchJump",
+    Value = false,
+    Callback = function(state)
+        State.PunchJump = state
+        Punch.Count     = 0
+        queueSave()
+    end,
+})
+
+PunchSection:Slider({
+    Title = "Punches",
+    Desc  = "Quantos socos seguidos até pular (padrão: 3)",
+    Flag  = "Player_PunchCount",
+    Step  = 1,
+    Value = { Min = 2, Max = 6, Default = 3 },
+    Callback = function(value)
+        Punch.Needed = clamp(floor(value), 2, 6)
+        queueSave()
+    end,
+})
+
+PunchSection:Slider({
+    Title = "Combo Time (ms)",
+    Desc  = "Tempo máximo entre um soco e o outro. Passou disso, a contagem zera",
+    Flag  = "Player_PunchWindow",
+    Step  = 50,
+    Value = { Min = 300, Max = 2000, Default = 1000 },
+    Callback = function(value)
+        Punch.Window = clamp(value, 300, 2000) / 1000
+        queueSave()
+    end,
+})
+
+PunchSection:Button({
+    Title = "Set M1 Button (Mobile)",
+    Desc  = "No celular: aperte, feche o menu e toque no botão de soco do jogo (só precisa fazer uma vez)",
+    Icon  = "mouse-pointer-click",
+    Callback = function()
+        startPunchCalibration()
+    end,
+})
+
+-- Aba 2: Visual ----------------------------------------------------
+local VisualTab = Window:Tab({
+    Title = "Visual",
     Icon  = "eye",
 })
 
-local FeaturesSection = newSection(EspTab, "Features", "scan-eye")
+local FeaturesSection = newSection(VisualTab, "ESP", "scan-eye")
 
 FeaturesSection:Toggle({
     Title = "Esp Name",
@@ -1489,7 +1972,7 @@ FeaturesSection:Toggle({
     end,
 })
 
-local OptionsSection = newSection(EspTab, "Options", "sliders-horizontal")
+local OptionsSection = newSection(VisualTab, "ESP Options", "sliders-horizontal")
 
 OptionsSection:Toggle({
     Title = "Team Check",
@@ -1537,169 +2020,221 @@ OptionsSection:Colorpicker({
     end,
 })
 
--- Aba: Racket (Racket Rivals) ---------------------------------------
-local RacketTab = Window:Tab({
-    Title = "Racket",
-    Icon  = "zap",
-})
+local WorldSection = newSection(VisualTab, "World", "sun")
 
-local HitSection = newSection(RacketTab, "Auto Hit", "zap")
-
-HitSection:Toggle({
-    Title = "Auto Hit",
-    Desc  = "Quando a bola está caindo, teleporta para onde ela vai cair e rebate",
-    Flag  = "Racket_AutoHit",
+WorldSection:Toggle({
+    Title = "Fullbright",
+    Desc  = "Tira a escuridão e a neblina do mapa",
+    Flag  = "World_Fullbright",
     Value = false,
     Callback = function(state)
-        Racket.AutoHit = state
-        if state then
-            Racket.LastScan = -math.huge
-        end
+        setFullbright(state)
         queueSave()
     end,
 })
 
-HitSection:Toggle({
-    Title = "Auto Swing",
-    Desc  = "Dá a batida sozinho quando a bola chega perto",
-    Flag  = "Racket_AutoSwing",
+WorldSection:Toggle({
+    Title = "Custom FOV",
+    Desc  = "Muda o campo de visão da câmera (volta ao normal quando desligar)",
+    Flag  = "World_FovOn",
+    Value = false,
+    Callback = function(state)
+        setFov(state)
+        queueSave()
+    end,
+})
+
+WorldSection:Slider({
+    Title = "FOV",
+    Desc  = "Campo de visão (o normal é 70)",
+    Flag  = "World_Fov",
+    Step  = 1,
+    Value = { Min = 40, Max = 120, Default = 70 },
+    Callback = function(value)
+        State.Fov = value
+        queueSave()
+    end,
+})
+
+-- Aba 3: Lock On ---------------------------------------------------
+local LockTab = Window:Tab({
+    Title = "Lock On",
+    Icon  = "crosshair",
+})
+
+local ButtonSection = newSection(LockTab, "Button", "mouse-pointer-click")
+
+ButtonSection:Toggle({
+    Title = "Show Button",
+    Desc  = "Mostra o botão LOCK ON na tela (toque para travar/soltar)",
+    Flag  = "Lock_ShowButton",
     Value = true,
     Callback = function(state)
-        Racket.AutoSwing = state
+        if Lock.Gui then
+            Lock.Gui.Enabled = state
+        end
+        if not state then
+            releaseLock()
+        end
         queueSave()
     end,
 })
 
-HitSection:Slider({
-    Title = "Teleport Height",
-    Desc  = "Teleporta quando a bola descer abaixo dessa altura (studs)",
-    Flag  = "Racket_TpHeight",
-    Step  = 1,
-    Value = { Min = 5, Max = 80, Default = 30 },
-    Callback = function(value)
-        Racket.TpHeight = value
+ButtonSection:Toggle({
+    Title = "Lock Button Position",
+    Desc  = "Trava o botão no lugar: ele não sai mais arrastando, só responde ao toque",
+    Flag  = "Lock_PosLocked",
+    Value = false,
+    Callback = function(state)
+        Lock.PosLocked = state
         queueSave()
     end,
 })
 
-HitSection:Slider({
-    Title = "Swing Range",
-    Desc  = "Distância da bola para dar a batida (studs)",
-    Flag  = "Racket_SwingRange",
-    Step  = 1,
-    Value = { Min = 4, Max = 25, Default = 12 },
-    Callback = function(value)
-        Racket.SwingRange = value
-        queueSave()
-    end,
-})
-
-HitSection:Slider({
-    Title = "Max Distance",
-    Desc  = "Ignora bola que cai mais longe que isso (lado do adversário)",
-    Flag  = "Racket_MaxDist",
+ButtonSection:Slider({
+    Title = "Button Size",
+    Desc  = "Tamanho do botão na tela",
+    Flag  = "Lock_ButtonSize",
     Step  = 5,
-    Value = { Min = 10, Max = 200, Default = 60 },
+    Value = { Min = 60, Max = 140, Default = 80 },
     Callback = function(value)
-        Racket.MaxDist = value
+        resizeLockButton(clamp(value, 60, 140))
         queueSave()
     end,
 })
 
-local SwingSection = newSection(RacketTab, "Swing", "mouse-pointer-click")
+local CameraSection = newSection(LockTab, "Camera", "camera")
 
-SwingSection:Dropdown({
-    Title  = "Swing Method",
-    Desc   = "Auto usa a raquete equipada e, se não houver, clica na tela",
-    Flag   = "Racket_SwingMode",
-    Values = { "Auto", "Tool", "Click", "Key" },
-    Value  = "Auto",
+CameraSection:Slider({
+    Title = "Camera Height",
+    Desc  = "Sobe a câmera enquanto o lock está ligado (studs). 0 = câmera normal",
+    Flag  = "Lock_CameraHeight",
+    Step  = 1,
+    Value = { Min = 0, Max = 40, Default = 5 },
+    Callback = function(value)
+        Lock.CamHeight = value
+        queueSave()
+    end,
+})
+
+CameraSection:Slider({
+    Title = "Smoothness",
+    Desc  = "0 = trava seco. Quanto maior, mais suave a câmera acompanha (modo Camera)",
+    Flag  = "Lock_Smoothness",
+    Step  = 5,
+    Value = { Min = 0, Max = 90, Default = 0 },
+    Callback = function(value)
+        Lock.Smooth = value / 100
+        queueSave()
+    end,
+})
+
+CameraSection:Toggle({
+    Title = "Show Dot",
+    Desc  = "Mostra um pontinho branco em cima do alvo travado",
+    Flag  = "Lock_ShowDot",
+    Value = true,
+    Callback = function(state)
+        Lock.ShowDot = state
+        if not state then
+            hideLockDot()
+        end
+        queueSave()
+    end,
+})
+
+CameraSection:Slider({
+    Title = "Dot Size",
+    Desc  = "Tamanho do ponto em pixels (menor = mais discreto)",
+    Flag  = "Lock_DotPx",
+    Step  = 1,
+    Value = { Min = 2, Max = 12, Default = 4 },
+    Callback = function(value)
+        resizeLockDot(value)
+        queueSave()
+    end,
+})
+
+local TargetSection = newSection(LockTab, "Target", "target")
+
+TargetSection:Dropdown({
+    Title  = "Lock Mode",
+    Desc   = "Camera: a câmera trava no player. Stick: seu personagem gruda atrás dele",
+    Flag   = "Lock_Mode",
+    Values = { "Camera", "Stick" },
+    Value  = "Camera",
     Callback = function(option)
-        if type(option) == "table" then
-            option = option.Title or option[1]
-        end
-        if type(option) == "string" then
-            Racket.SwingMode = option
+        local text = optionText(option)
+        if text then
+            Lock.Mode = text
         end
         queueSave()
     end,
 })
 
-SwingSection:Input({
-    Title       = "Swing Key",
-    Desc        = "Tecla usada quando o método é Key (ex: E, F, Space)",
-    Flag        = "Racket_SwingKey",
-    Value       = "E",
-    Placeholder = "E",
-    Callback = function(text)
-        Racket.SwingKey = tostring(text or "")
-        queueSave()
-    end,
-})
-
-local DetectSection = newSection(RacketTab, "Detection", "search")
-
-DetectSection:Input({
-    Title       = "Ball Name",
-    Desc        = "Nome da bola no jogo. Vazio = detecta sozinho. Pode separar por vírgula",
-    Flag        = "Racket_BallName",
-    Value       = "",
-    Placeholder = "ex: Shuttle",
-    Callback = function(text)
-        local list = parseNames(text)
-        if #list == 0 then
-            list = DEFAULT_BALL_WORDS
+TargetSection:Dropdown({
+    Title  = "Select By",
+    Desc   = "Nearest: o mais perto de você. Closest To Center: o mais perto do centro da tela",
+    Flag   = "Lock_SelectBy",
+    Values = { "Nearest", "Closest To Center" },
+    Value  = "Nearest",
+    Callback = function(option)
+        local text = optionText(option)
+        if text then
+            Lock.Select = text
         end
-        Racket.BallList = list
-        resetDetection()
         queueSave()
     end,
 })
 
-DetectSection:Input({
-    Title       = "Marker Name",
-    Desc        = "Nome da marcação que mostra onde a bola cai. Vazio = calcula a queda",
-    Flag        = "Racket_MarkerName",
-    Value       = "",
-    Placeholder = "ex: Landing",
-    Callback = function(text)
-        Racket.MarkerList = parseNames(text)
-        resetDetection()
+TargetSection:Dropdown({
+    Title  = "Target Part",
+    Desc   = "Parte do corpo que a câmera mira",
+    Flag   = "Lock_TargetPart",
+    Values = { "Head", "Body" },
+    Value  = "Head",
+    Callback = function(option)
+        local text = optionText(option)
+        if text then
+            Lock.Part = text
+        end
         queueSave()
     end,
 })
 
-DetectSection:Button({
-    Title = "Scan Objects",
-    Desc  = "Lista objetos com cara de bola ou marcação (copia a lista, se der)",
-    Icon  = "scan-search",
-    Callback = function()
-        scanReport()
+TargetSection:Slider({
+    Title = "Max Distance",
+    Desc  = "Só trava em quem estiver até essa distância (studs)",
+    Flag  = "Lock_MaxDistance",
+    Step  = 10,
+    Value = { Min = 20, Max = 500, Default = 200 },
+    Callback = function(value)
+        Lock.MaxDist = value
+        queueSave()
     end,
 })
 
--- Aba 5: Settings --------------------------------------------------
+TargetSection:Slider({
+    Title = "Stick Distance",
+    Desc  = "Distância atrás do alvo no modo Stick (studs)",
+    Flag  = "Lock_StickDistance",
+    Step  = 1,
+    Value = { Min = 2, Max = 15, Default = 4 },
+    Callback = function(value)
+        Lock.StickDist = value
+        queueSave()
+    end,
+})
+
+-- Aba 4: Settings --------------------------------------------------
 local SettingsTab = Window:Tab({
     Title = "Settings",
     Icon  = "settings",
 })
 
-local AppearanceSection = newSection(SettingsTab, "Appearance", "palette")
+local InterfaceSection = newSection(SettingsTab, "Interface", "palette")
 
-AppearanceSection:Toggle({
-    Title = "Darker Theme",
-    Desc  = "Ativa o tema Darker (desligado volta para o Dark padrão)",
-    Flag  = "Theme_Darker",
-    Value = true,
-    Callback = function(state)
-        pcall(function()
-            WindUI:SetTheme(state and "Darker" or "Dark")
-        end)
-        queueSave()
-    end,
-})
-
-AppearanceSection:Toggle({
+InterfaceSection:Toggle({
     Title = "Transparent",
     Desc  = "Deixa o fundo da janela semitransparente",
     Flag  = "Theme_Transparent",
@@ -1711,8 +2246,6 @@ AppearanceSection:Toggle({
         queueSave()
     end,
 })
-
-local InterfaceSection = newSection(SettingsTab, "Interface", "keyboard")
 
 local MenuKeybind = InterfaceSection:Keybind({
     Title = "Menu Key",
@@ -1750,8 +2283,19 @@ ConfigSection:Button({
 })
 
 ConfigSection:Button({
+    Title = "Rejoin Server",
+    Desc  = "Reentra no mesmo servidor",
+    Icon  = "refresh-cw",
+    Callback = function()
+        pcall(function()
+            game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+        end)
+    end,
+})
+
+ConfigSection:Button({
     Title = "Unload Script",
-    Desc  = "Remove o script, o ESP e fecha a janela",
+    Desc  = "Remove o script, desliga tudo e fecha a janela",
     Icon  = "trash-2",
     Callback = function()
         confirmUnload()
@@ -1786,7 +2330,7 @@ pcall(function()
     end
 end)
 
--- Abre direto na aba Player (a Main é vazia)
+-- Abre direto na aba Player
 pcall(function()
     PlayerTab:Select()
 end)
