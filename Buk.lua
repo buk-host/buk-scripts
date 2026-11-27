@@ -4,6 +4,11 @@
     Abas: Player | Visual | Lock On | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
 
+    Novidades da v3.5:
+      - Punch Jump zera a contagem mais rápido (600 ms por padrão) e também
+        quando você faz outro golpe no meio (skill, dash, bloqueio, botão
+        de skill no celular). Dá pra desligar em "Reset On Other Moves"
+
     Novidades da v3.4:
       - Punch Jump (aba Player): depois de X socos seguidos (padrão 3) o
         personagem pula sozinho, igual ao TSB. No celular, use o botão
@@ -28,7 +33,7 @@
     Fullbright e FOV
 ]]
 
-local VERSION = "3.4"
+local VERSION = "3.5"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -267,7 +272,7 @@ local State = {
     WalkSpeedOn  = false,
     WalkSpeed    = 32,
     InfiniteJump = false,
-    PunchJump    = false,
+    PunchJump    = true,
     FovOn        = false,
     Fov          = 70,
     OrigFov      = 70,
@@ -513,7 +518,8 @@ local Punch = {
     LastHit     = 0,
     LastJump    = 0,
     Needed      = 3,     -- quantos socos até pular
-    Window      = 1,     -- segundos máximos entre um soco e o outro
+    Window      = 0.6,   -- segundos máximos entre um soco e o outro
+    ResetOnMove = true,  -- outro golpe no meio zera a contagem
     Calibrating = false,
     CalToken    = 0,
     ButtonPath  = nil,   -- caminho do botão de soco (celular)
@@ -599,6 +605,36 @@ local function touchedPunchButton(position)
     return false
 end
 
+-- O toque caiu em outro botão de ação do jogo (skill, dash...), que não é o soco?
+local function touchedOtherAction(position)
+    if not Punch.ButtonPath then
+        return false -- sem calibrar não dá pra separar soco de skill
+    end
+    local hits, pg = guiHitsAt(position)
+    if not pg or #hits == 0 then
+        return false
+    end
+
+    local cam    = Workspace.CurrentCamera
+    local screen = cam and cam.ViewportSize or Vector2.new(1280, 720)
+
+    for _, obj in ipairs(hits) do
+        if guiPath(obj, pg) == Punch.ButtonPath then
+            return false
+        end
+    end
+    for _, obj in ipairs(hits) do
+        if not isOurs(obj) then
+            local size = obj.AbsoluteSize
+            local small = size.X < screen.X * 0.4 and size.Y < screen.Y * 0.4
+            if small and (obj:IsA("GuiButton") or obj.Active) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 -- Calibração: o próximo toque num botão do jogo vira o "botão de soco"
 local function calibrateWith(position)
     local hits, pg = guiHitsAt(position)
@@ -648,6 +684,24 @@ local function startPunchCalibration()
         end
     end)
 end
+
+local KEYS_NO_RESET = {
+    [Enum.KeyCode.W]            = true,
+    [Enum.KeyCode.A]            = true,
+    [Enum.KeyCode.S]            = true,
+    [Enum.KeyCode.D]            = true,
+    [Enum.KeyCode.Up]           = true,
+    [Enum.KeyCode.Down]         = true,
+    [Enum.KeyCode.Left]         = true,
+    [Enum.KeyCode.Right]        = true,
+    [Enum.KeyCode.LeftShift]    = true,
+    [Enum.KeyCode.RightShift]   = true,
+    [Enum.KeyCode.LeftControl]  = true,
+    [Enum.KeyCode.RightControl] = true,
+    [Enum.KeyCode.LeftAlt]      = true,
+    [Enum.KeyCode.RightAlt]     = true,
+    [Enum.KeyCode.Unknown]      = true,
+}
 
 local BLOCKED_STATES = {
     [Enum.HumanoidStateType.Dead]     = true,
@@ -714,14 +768,28 @@ local function registerPunch()
 end
 
 connect(UserInputService.InputBegan, function(input, processed)
-    local kind = input.UserInputType
+    local kind    = input.UserInputType
     local isTouch = kind == Enum.UserInputType.Touch
     local isClick = kind == Enum.UserInputType.MouseButton1
-    if not isTouch and not isClick then
-        return
-    end
 
     local ok, err = pcall(function()
+        -- Outro golpe no meio (skill, dash, bloqueio): zera a contagem
+        if State.PunchJump and Punch.ResetOnMove and not Punch.Calibrating then
+            if kind == Enum.UserInputType.Keyboard then
+                if not UserInputService:GetFocusedTextBox() and not KEYS_NO_RESET[input.KeyCode] then
+                    Punch.Count = 0
+                end
+                return
+            elseif kind == Enum.UserInputType.MouseButton2 then
+                Punch.Count = 0
+                return
+            end
+        end
+
+        if not isTouch and not isClick then
+            return
+        end
+
         if Punch.Calibrating then
             if isTouch or processed then
                 calibrateWith(input.Position)
@@ -739,6 +807,8 @@ connect(UserInputService.InputBegan, function(input, processed)
             end
         elseif touchedPunchButton(input.Position) then
             registerPunch()
+        elseif Punch.ResetOnMove and touchedOtherAction(input.Position) then
+            Punch.Count = 0
         end
     end)
     if not ok then
@@ -1879,7 +1949,7 @@ PunchSection:Toggle({
     Title = "Punch Jump",
     Desc  = "Depois de alguns socos seguidos (M1) o personagem pula sozinho, igual ao TSB",
     Flag  = "Player_PunchJump",
-    Value = false,
+    Value = true,
     Callback = function(state)
         State.PunchJump = state
         Punch.Count     = 0
@@ -1901,12 +1971,24 @@ PunchSection:Slider({
 
 PunchSection:Slider({
     Title = "Combo Time (ms)",
-    Desc  = "Tempo máximo entre um soco e o outro. Passou disso, a contagem zera",
-    Flag  = "Player_PunchWindow",
+    Desc  = "Tempo máximo entre um soco e o outro. Passou disso, a contagem zera (recomendado: 600)",
+    Flag  = "Player_PunchWindow600", -- flag nova: ignora o 1000 antigo salvo
     Step  = 50,
-    Value = { Min = 300, Max = 2000, Default = 1000 },
+    Value = { Min = 200, Max = 2000, Default = 600 },
     Callback = function(value)
-        Punch.Window = clamp(value, 300, 2000) / 1000
+        Punch.Window = clamp(value, 200, 2000) / 1000
+        queueSave()
+    end,
+})
+
+PunchSection:Toggle({
+    Title = "Reset On Other Moves",
+    Desc  = "Se você usar outro golpe no meio (skill, dash, bloqueio), a contagem de socos zera na hora",
+    Flag  = "Player_PunchResetOnMove",
+    Value = true,
+    Callback = function(state)
+        Punch.ResetOnMove = state
+        Punch.Count       = 0
         queueSave()
     end,
 })
