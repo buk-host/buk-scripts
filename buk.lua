@@ -1,14 +1,17 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.4
+    TSB BU  |  by Nobody  |  v4.5
     UI  : WindUI
     Abas: Lock On | ESP | Misc | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
+
+    v4.5:
+      - Removidas as descrições (texto embaixo do título) de todas as
+        funções da interface
 
     v4.4:
       - Settings > Configuration: novo botão "Save" (salva na hora);
         removido o botão "Rejoin Server"
       - Nova aba "Misc" com o toggle "Anti-Fling"
-      - Removidas as descrições (Desc) de todas as funções da interface
       - ESP Options: Max Distance padrão e limite = 600;
         Highlight Transparency padrão = 100
 
@@ -24,7 +27,7 @@
       - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.4"
+local VERSION = "4.5"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
