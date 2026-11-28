@@ -1,16 +1,18 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.1
+    TSB BU  |  by Nobody  |  v4.2
     UI  : WindUI
     Abas: Lock On | ESP | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
 
-    v4.1: ESP de volta, e o resto saiu (só ficam Lock On e ESP)
-      - ESP: Esp Name, Esp Health, Esp Chams (novo), Esp Box Corner
-      - Settings: Transparent, Menu Key, Rejoin Server e Unload Script
-      - Removidos: Punch Jump, Face Target e a aba Player
+    v4.2:
+      - ESP: "Esp Chams" virou "Esp Highlight"; novo "Esp Distance"
+        (a distância agora é separada do nome); Max Distance e Esp Color
+        (padrão: branco)
+      - Esp Name mostra só o apelido do jogador; sem apelido, mostra o user
+      - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.1"
+local VERSION = "4.2"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -249,17 +251,17 @@ local function applyMenuKey(value)
 end
 
 --------------------------------------------------------------------
--- ESP (Name / Health / Box usam a Drawing API; Chams usa Highlight)
+-- ESP (Name / Distance / Health / Box usam a Drawing API; Highlight usa o do Roblox)
 --------------------------------------------------------------------
 local ESP = {
     Name         = false,
     Health       = false,
     Box          = false,
-    Chams        = false,
+    Highlight    = false,
     TeamCheck    = false,
-    ShowDistance = true,
+    Distance     = false,
     MaxDistance  = 5000,
-    Color        = Color3.fromRGB(255, 70, 70),
+    Color        = Color3.fromRGB(255, 255, 255),
     Objects      = {},
     Active       = false,
 }
@@ -274,7 +276,7 @@ local RED   = Color3.fromRGB(255, 0, 0)
 -- Cada "slot" é um desenho. Só é criado quando o recurso está ligado.
 -- O 3º valor (true) indica que o desenho usa a cor escolhida no ESP.
 local SLOT_SPEC = {
-    Name       = { "Text", { Size = 13, Font = 2, Center = true, Outline = true, Color = WHITE } },
+    Name       = { "Text", { Size = 14, Font = 2, Center = true, Outline = true, Color = WHITE }, true },
     HealthBack = { "Line", { Thickness = 4, Color = BLACK } },
     Health     = { "Line", { Thickness = 2, Color = GREEN } },
 }
@@ -287,7 +289,8 @@ for i = 1, 8 do
 end
 
 local FEATURE_SLOTS = {
-    Name   = { "Name" },
+    Name     = { "Name" },
+    Distance = { "Name" },
     Health = { "HealthBack", "Health" },
     Box    = CORNER_SLOTS,
 }
@@ -514,13 +517,21 @@ local function updateObject(plr, obj, camera, origin, viewport)
     local left    = centerX - width / 2
     local right   = centerX + width / 2
 
-    -- Esp Name
-    local nameD = setVis(obj, "Name", ESP.Name)
-    if nameD then
-        local label = plr.DisplayName
-        if ESP.ShowDistance then
-            label = label .. " [" .. floor(dist) .. "m]"
+    -- Esp Name (só o apelido; sem apelido, mostra o user) + Esp Distance
+    local label = ""
+    if ESP.Name then
+        label = plr.DisplayName
+        if not label or label == "" then
+            label = plr.Name
         end
+    end
+    if ESP.Distance then
+        local meters = "[" .. floor(dist) .. "m]"
+        label = (label ~= "") and (label .. " " .. meters) or meters
+    end
+
+    local nameD = setVis(obj, "Name", label ~= "")
+    if nameD then
         if obj.LastText ~= label then
             obj.LastText = label
             nameD.Text   = label
@@ -562,7 +573,7 @@ local function updateObject(plr, obj, camera, origin, viewport)
 end
 
 local function renderESP()
-    local anyOn = ESP.Name or ESP.Health or ESP.Box
+    local anyOn = ESP.Name or ESP.Distance or ESP.Health or ESP.Box
 
     -- Tudo desligado: remove os desenhos e não gasta nada
     if not anyOn then
@@ -610,7 +621,7 @@ if HAS_DRAWING then
         warnOnce("ESP", err)
         if espErrors >= 10 then
             espErrors = 0
-            ESP.Name, ESP.Health, ESP.Box = false, false, false
+            ESP.Name, ESP.Distance, ESP.Health, ESP.Box = false, false, false, false
             pcall(clearESP)
             notify("O ESP foi desativado por causa de um erro (veja o console).", "x", 5)
         end
@@ -620,11 +631,11 @@ if HAS_DRAWING then
 end
 
 --------------------------------------------------------------------
--- Esp Chams (Highlight: funciona mesmo sem a Drawing API)
+-- Esp Highlight (funciona mesmo sem a Drawing API)
 --------------------------------------------------------------------
-local Chams = { Folder = nil, Items = {}, Last = 0 }
+local Highlight = { Folder = nil, Items = {}, Last = 0 }
 
-local function mountChamsFolder(folder)
+local function mountHighlightFolder(folder)
     local parents = {}
     if type(gethui) == "function" then
         local ok, hui = pcall(gethui)
@@ -649,51 +660,60 @@ local function mountChamsFolder(folder)
     return false
 end
 
-local function getChamsFolder()
-    if Chams.Folder and Chams.Folder.Parent then
-        return Chams.Folder
+local function getHighlightFolder()
+    if Highlight.Folder and Highlight.Folder.Parent then
+        return Highlight.Folder
     end
     local folder = Instance.new("Folder")
-    folder.Name = "TSBBU_Chams"
-    if not mountChamsFolder(folder) then
+    folder.Name = "TSBBU_Highlight"
+    if not mountHighlightFolder(folder) then
         folder:Destroy()
         return nil
     end
-    Chams.Folder = folder
+    Highlight.Folder = folder
     return folder
 end
 
-local function removeChams(plr)
-    local hl = Chams.Items[plr]
+local function removeHighlight(plr)
+    local hl = Highlight.Items[plr]
     if hl then
-        Chams.Items[plr] = nil
+        Highlight.Items[plr] = nil
         pcall(function()
             hl:Destroy()
         end)
     end
 end
 
-local function clearChams()
-    for plr in pairs(Chams.Items) do
-        removeChams(plr)
+local function clearHighlight()
+    for plr in pairs(Highlight.Items) do
+        removeHighlight(plr)
     end
-    if Chams.Folder then
+    if Highlight.Folder then
         pcall(function()
-            Chams.Folder:Destroy()
+            Highlight.Folder:Destroy()
         end)
-        Chams.Folder = nil
+        Highlight.Folder = nil
     end
 end
 
-local function updateChams()
-    if not ESP.Chams then
-        if next(Chams.Items) ~= nil or Chams.Folder then
-            clearChams()
+local function applyHighlightColor()
+    for _, hl in pairs(Highlight.Items) do
+        pcall(function()
+            hl.FillColor    = ESP.Color
+            hl.OutlineColor = ESP.Color
+        end)
+    end
+end
+
+local function updateHighlight()
+    if not ESP.Highlight then
+        if next(Highlight.Items) ~= nil or Highlight.Folder then
+            clearHighlight()
         end
         return
     end
 
-    local folder = getChamsFolder()
+    local folder = getHighlightFolder()
     if not folder then
         return
     end
@@ -717,49 +737,49 @@ local function updateChams()
             end
 
             if show then
-                local hl = Chams.Items[plr]
+                local hl = Highlight.Items[plr]
                 if not hl or not hl.Parent then
                     hl = Instance.new("Highlight")
-                    hl.Name                = "Chams"
+                    hl.Name                = "Highlight"
                     hl.FillColor           = ESP.Color
-                    hl.FillTransparency    = 0.5
-                    hl.OutlineColor        = Color3.new(1, 1, 1)
+                    hl.FillTransparency    = 0.65
+                    hl.OutlineColor        = ESP.Color
                     hl.OutlineTransparency = 0
                     hl.DepthMode           = Enum.HighlightDepthMode.AlwaysOnTop
                     hl.Parent              = folder
-                    Chams.Items[plr]       = hl
+                    Highlight.Items[plr]       = hl
                 end
                 if hl.Adornee ~= char then
                     hl.Adornee = char
                 end
             else
-                removeChams(plr)
+                removeHighlight(plr)
             end
         end
     end
 end
 
-loop(RunService.Heartbeat, "Chams", function()
+loop(RunService.Heartbeat, "Highlight", function()
     local now = os.clock()
-    if now - Chams.Last < 0.2 then
+    if now - Highlight.Last < 0.2 then
         return
     end
-    Chams.Last = now
-    updateChams()
+    Highlight.Last = now
+    updateHighlight()
 end)
 
-connect(Players.PlayerRemoving, removeChams)
+connect(Players.PlayerRemoving, removeHighlight)
 
 local drawingWarned = false
 
 local function setESP(key, state)
     state = state and true or false
 
-    -- Chams usa Highlight, então não depende da Drawing API
-    if key == "Chams" then
-        ESP.Chams = state
+    -- O Highlight é do próprio Roblox, então não depende da Drawing API
+    if key == "Highlight" then
+        ESP.Highlight = state
         if not state then
-            clearChams()
+            clearHighlight()
         end
         return
     end
@@ -1361,7 +1381,7 @@ local function Cleanup()
     Ready = false
 
     -- desliga tudo
-    ESP.Name, ESP.Health, ESP.Box, ESP.Chams = false, false, false, false
+    ESP.Name, ESP.Distance, ESP.Health, ESP.Box, ESP.Highlight = false, false, false, false, false
 
     for _, conn in ipairs(Connections) do
         pcall(function()
@@ -1371,7 +1391,7 @@ local function Cleanup()
     table.clear(Connections)
 
     pcall(clearESP)
-    pcall(clearChams)
+    pcall(clearHighlight)
 
     Lock.Target = nil
     pcall(function()
@@ -1505,6 +1525,20 @@ ButtonSection:Slider({
     end,
 })
 
+local CameraSection = newSection(LockTab, "Camera", "camera")
+
+CameraSection:Slider({
+    Title = "Smoothness",
+    Desc  = "0 = trava seco. Quanto maior, mais suave a câmera acompanha o alvo",
+    Flag  = "Lock_Smoothness",
+    Step  = 5,
+    Value = { Min = 0, Max = 90, Default = 0 },
+    Callback = function(value)
+        Lock.Smooth = value / 100
+        queueSave()
+    end,
+})
+
 -- Aba 2: ESP -------------------------------------------------------
 local ESPTab = Window:Tab({
     Title = "ESP",
@@ -1515,11 +1549,22 @@ local FeaturesSection = newSection(ESPTab, "ESP", "scan-eye")
 
 FeaturesSection:Toggle({
     Title = "Esp Name",
-    Desc  = "Mostra o nome dos jogadores",
+    Desc  = "Mostra o apelido do jogador (se ele não tiver, mostra o user)",
     Flag  = "Esp_Name",
     Value = false,
     Callback = function(state)
         setESP("Name", state)
+        queueSave()
+    end,
+})
+
+FeaturesSection:Toggle({
+    Title = "Esp Distance",
+    Desc  = "Mostra a distância até o jogador",
+    Flag  = "Esp_Distance",
+    Value = false,
+    Callback = function(state)
+        setESP("Distance", state)
         queueSave()
     end,
 })
@@ -1536,12 +1581,12 @@ FeaturesSection:Toggle({
 })
 
 FeaturesSection:Toggle({
-    Title = "Esp Chams",
-    Desc  = "Pinta o corpo dos jogadores, dá pra ver através da parede",
-    Flag  = "Esp_Chams",
+    Title = "Esp Highlight",
+    Desc  = "Contorno e brilho ao redor dos jogadores, dá pra ver através da parede",
+    Flag  = "Esp_Highlight",
     Value = false,
     Callback = function(state)
-        setESP("Chams", state)
+        setESP("Highlight", state)
         queueSave()
     end,
 })
@@ -1553,6 +1598,33 @@ FeaturesSection:Toggle({
     Value = false,
     Callback = function(state)
         setESP("Box", state)
+        queueSave()
+    end,
+})
+
+local OptionsSection = newSection(ESPTab, "ESP Options", "sliders-horizontal")
+
+OptionsSection:Slider({
+    Title = "Max Distance",
+    Desc  = "Distância máxima para mostrar o ESP (studs)",
+    Flag  = "Esp_MaxDistance",
+    Step  = 50,
+    Value = { Min = 100, Max = 5000, Default = 5000 },
+    Callback = function(value)
+        ESP.MaxDistance = value
+        queueSave()
+    end,
+})
+
+OptionsSection:Colorpicker({
+    Title   = "Esp Color",
+    Desc    = "Cor do nome, da caixa e do highlight (padrão: branco)",
+    Flag    = "Esp_Color",
+    Default = Color3.fromRGB(255, 255, 255),
+    Callback = function(color)
+        ESP.Color = color
+        applyESPColor()
+        applyHighlightColor()
         queueSave()
     end,
 })
