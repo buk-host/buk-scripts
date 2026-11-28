@@ -8,6 +8,8 @@
       - Settings > Configuration: novo botão "Save" (salva na hora);
         removido o botão "Rejoin Server"
       - Nova aba "Misc" com o toggle "Anti-Fling"
+      - ESP Options: Max Distance padrão e limite = 600;
+        Highlight Transparency padrão = 100
 
     v4.3:
       - Esp Highlight: slider "Highlight Transparency" (0 = bem cheio,
@@ -269,9 +271,9 @@ local ESP = {
     Highlight    = false,
     TeamCheck    = false,
     Distance     = false,
-    MaxDistance  = 5000,
+    MaxDistance  = 600,
     Color        = Color3.fromRGB(255, 255, 255),
-    HLAlpha      = 0.65, -- transparência do preenchimento do Highlight
+    HLAlpha      = 1,    -- transparência do preenchimento do Highlight
     Objects      = {},
     Active       = false,
 }
@@ -1731,7 +1733,7 @@ OptionsSection:Slider({
     Desc  = "Distância máxima para mostrar o ESP (studs)",
     Flag  = "Esp_MaxDistance",
     Step  = 50,
-    Value = { Min = 100, Max = 5000, Default = 5000 },
+    Value = { Min = 100, Max = 600, Default = 600 },
     Callback = function(value)
         ESP.MaxDistance = value
         queueSave()
@@ -1756,7 +1758,7 @@ OptionsSection:Slider({
     Desc  = "Transparência do preenchimento do Esp Highlight. 0 = bem cheio, 100 = só o contorno",
     Flag  = "Esp_HighlightTransparency",
     Step  = 5,
-    Value = { Min = 0, Max = 100, Default = 65 },
+    Value = { Min = 0, Max = 100, Default = 100 },
     Callback = function(value)
         ESP.HLAlpha = clamp(value, 0, 100) / 100
         applyHighlightAlpha()
