@@ -1,8 +1,13 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.3
+    TSB BU  |  by Nobody  |  v4.4
     UI  : WindUI
-    Abas: Lock On | ESP | Settings
+    Abas: Lock On | ESP | Misc | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
+
+    v4.4:
+      - Settings > Configuration: novo botão "Save" (salva na hora);
+        removido o botão "Rejoin Server"
+      - Nova aba "Misc" com o toggle "Anti-Fling"
 
     v4.3:
       - Esp Highlight: slider "Highlight Transparency" (0 = bem cheio,
@@ -16,7 +21,7 @@
       - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.3"
+local VERSION = "4.4"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -1388,6 +1393,109 @@ end)
 buildLockButton()
 
 --------------------------------------------------------------------
+-- Anti-Fling
+--------------------------------------------------------------------
+-- * Camada 1: desliga a colisão (só no seu cliente) das peças dos
+--   outros jogadores, então ninguém consegue te empurrar/arremessar
+--   encostando em você.
+-- * Camada 2: se a sua velocidade ou giro ficar absurdo (sinal de fling),
+--   zera a velocidade e volta para a última posição segura.
+local AntiFling = {
+    Enabled  = false,
+    Parts    = {},                           -- cache das peças dos outros jogadores
+    Changed  = setmetatable({}, { __mode = "k" }), -- peças que a gente desligou a colisão
+    LastScan = 0,
+    SafeCF   = nil,
+    MaxSpeed = 600,                          -- studs/s
+    MaxSpin  = 150,                          -- rad/s
+}
+
+local function antiFlingScan()
+    table.clear(AntiFling.Parts)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            for _, d in ipairs(plr.Character:GetDescendants()) do
+                if d:IsA("BasePart") then
+                    table.insert(AntiFling.Parts, d)
+                end
+            end
+        end
+    end
+end
+
+local function antiFlingRestore()
+    for part in pairs(AntiFling.Changed) do
+        if part.Parent then
+            pcall(function()
+                part.CanCollide = true
+            end)
+        end
+    end
+    table.clear(AntiFling.Changed)
+    table.clear(AntiFling.Parts)
+end
+
+local function setAntiFling(state)
+    state = state and true or false
+    AntiFling.Enabled  = state
+    AntiFling.LastScan = 0
+    AntiFling.SafeCF   = nil
+    if not state then
+        antiFlingRestore()
+    end
+end
+
+-- Antes da física: sem colisão com os outros jogadores
+loop(RunService.Stepped, "Anti-Fling (colisão)", function()
+    if not AntiFling.Enabled then
+        return
+    end
+
+    local now = os.clock()
+    if now - AntiFling.LastScan > 0.25 then
+        AntiFling.LastScan = now
+        antiFlingScan()
+    end
+
+    for _, part in ipairs(AntiFling.Parts) do
+        if part.Parent and part.CanCollide then
+            AntiFling.Changed[part] = true
+            part.CanCollide = false
+        end
+    end
+end)
+
+-- Depois da física: se foi arremessado, desfaz
+loop(RunService.Heartbeat, "Anti-Fling (velocidade)", function()
+    if not AntiFling.Enabled then
+        return
+    end
+
+    local hum, root = getRig()
+    if not hum or not root or hum.Health <= 0 then
+        AntiFling.SafeCF = nil
+        return
+    end
+
+    local speed = root.AssemblyLinearVelocity.Magnitude
+    local spin  = root.AssemblyAngularVelocity.Magnitude
+
+    local flung = speed ~= speed or spin ~= spin -- NaN
+        or speed > AntiFling.MaxSpeed
+        or spin > AntiFling.MaxSpin
+
+    if flung then
+        root.AssemblyLinearVelocity  = Vector3.new(0, 0, 0)
+        root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+        if AntiFling.SafeCF then
+            root.CFrame = AntiFling.SafeCF
+        end
+    else
+        AntiFling.SafeCF = root.CFrame
+    end
+end)
+
+--------------------------------------------------------------------
 -- Unload (limpa tudo e fecha a janela)
 --------------------------------------------------------------------
 local function Cleanup()
@@ -1405,6 +1513,7 @@ local function Cleanup()
 
     pcall(clearESP)
     pcall(clearHighlight)
+    pcall(setAntiFling, false)
 
     Lock.Target = nil
     pcall(function()
@@ -1655,7 +1764,26 @@ OptionsSection:Slider({
     end,
 })
 
--- Aba 3: Settings --------------------------------------------------
+-- Aba 3: Misc -----------------------------------------------------
+local MiscTab = Window:Tab({
+    Title = "Misc",
+    Icon  = "layers",
+})
+
+local ProtectionSection = newSection(MiscTab, "Protection", "shield")
+
+ProtectionSection:Toggle({
+    Title = "Anti-Fling",
+    Desc  = "Impede que outros jogadores te arremessem (sem colisão com eles + corta velocidade absurda)",
+    Flag  = "Misc_AntiFling",
+    Value = false,
+    Callback = function(state)
+        setAntiFling(state)
+        queueSave()
+    end,
+})
+
+-- Aba 4: Settings --------------------------------------------------
 local SettingsTab = Window:Tab({
     Title = "Settings",
     Icon  = "settings",
@@ -1690,13 +1818,22 @@ local MenuKeybind = InterfaceSection:Keybind({
 local ConfigSection = newSection(SettingsTab, "Configuration", "save")
 
 ConfigSection:Button({
-    Title = "Rejoin Server",
-    Desc  = "Reentra no mesmo servidor",
-    Icon  = "refresh-cw",
+    Title = "Save",
+    Desc  = "Salva agora todas as suas configurações",
+    Icon  = "save",
     Callback = function()
-        pcall(function()
-            game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+        if not Config then
+            notify("Não foi possível salvar: o sistema de configuração não está disponível.", "x", 4)
+            return
+        end
+        local ok, result = pcall(function()
+            return Config:Save()
         end)
+        if ok and result ~= false then
+            notify("Configurações salvas!", "check", 3)
+        else
+            notify("Erro ao salvar as configurações.", "x", 4)
+        end
     end,
 })
 
