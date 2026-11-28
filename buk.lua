@@ -1,12 +1,12 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.7
+    TSB BU  |  by Nobody  |  v4.8
     UI  : WindUI
     Abas: Lock On | ESP | Misc | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
 
-    v4.7:
-      - Avatar no canto da janela agora mostra só a foto (sem o nome),
-        continua clicável e abre o Perfil
+    v4.8:
+      - Avatar no canto da janela: nome fixo "Player Feio" no lugar do nome
+        real (que não cabia); continua clicável e abre o Perfil
 
     v4.6:
       - Clicar no avatar (canto da janela) abre a janela de Perfil:
@@ -36,7 +36,7 @@
       - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.7"
+local VERSION = "4.8"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -181,27 +181,25 @@ pcall(function()
     })
 end)
 
--- Avatar sem nome: esconde o nome/user ao lado da foto e deixa só o avatar
--- (continua clicável e abre a janela de Perfil)
+-- Nome fixo ao lado do avatar (o nome real é grande e não cabe).
+-- Troque o texto aqui se quiser outro nome.
+local AVATAR_NAME = "Player Feio"
+
 pcall(function()
     local root = Window.UIElements and Window.UIElements.Main
     if not root then
         return
     end
     for _, obj in ipairs(root:GetDescendants()) do
-        if obj:IsA("TextLabel") and obj.Name == "DisplayName" then
-            local icon = obj:FindFirstAncestor("UserIcon")
-            if icon then
-                obj.Parent.Visible = false -- esconde o bloco com o nome e o user
+        if obj:IsA("TextLabel") and obj.Name == "DisplayName" and obj:FindFirstAncestor("UserIcon") then
+            obj.Text = AVATAR_NAME
 
-                -- encolhe o botão para caber só o avatar (o contorno do hover acompanha)
-                local btn = icon.Parent
-                if btn and btn:IsA("TextButton") then
-                    local pad = Window.UIPadding or 14
-                    btn.Size = UDim2.fromOffset(42 + pad, 42 + pad)
-                end
-                break
+            -- esconde a linha do @user (era a que ficava cortada)
+            local userName = obj.Parent:FindFirstChild("UserName")
+            if userName then
+                userName.Visible = false
             end
+            break
         end
     end
 end)
