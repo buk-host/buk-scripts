@@ -8,6 +8,7 @@
       - Settings > Configuration: novo botão "Save" (salva na hora);
         removido o botão "Rejoin Server"
       - Nova aba "Misc" com o toggle "Anti-Fling"
+      - Removidas as descrições (Desc) de todas as funções da interface
       - ESP Options: Max Distance padrão e limite = 600;
         Highlight Transparency padrão = 100
 
@@ -1612,7 +1613,6 @@ local ButtonSection = newSection(LockTab, "Button", "mouse-pointer-click")
 
 ButtonSection:Toggle({
     Title = "Show Button",
-    Desc  = "Mostra o botão LOCK ON na tela (toque para travar/soltar no player mais perto)",
     Flag  = "Lock_ShowButton",
     Value = true,
     Callback = function(state)
@@ -1628,7 +1628,6 @@ ButtonSection:Toggle({
 
 ButtonSection:Toggle({
     Title = "Lock Button Position",
-    Desc  = "Trava o botão no lugar: ele não sai mais arrastando, só responde ao toque",
     Flag  = "Lock_PosLocked",
     Value = false,
     Callback = function(state)
@@ -1639,7 +1638,6 @@ ButtonSection:Toggle({
 
 ButtonSection:Slider({
     Title = "Button Size",
-    Desc  = "Tamanho do botão na tela",
     Flag  = "Lock_ButtonSize",
     Step  = 5,
     Value = { Min = 60, Max = 140, Default = 80 },
@@ -1653,7 +1651,6 @@ local CameraSection = newSection(LockTab, "Camera", "camera")
 
 CameraSection:Slider({
     Title = "Smoothness",
-    Desc  = "0 = trava seco. Quanto maior, mais suave a câmera acompanha o alvo",
     Flag  = "Lock_Smoothness",
     Step  = 5,
     Value = { Min = 0, Max = 90, Default = 0 },
@@ -1673,7 +1670,6 @@ local FeaturesSection = newSection(ESPTab, "ESP", "scan-eye")
 
 FeaturesSection:Toggle({
     Title = "Esp Name",
-    Desc  = "Mostra o apelido do jogador (se ele não tiver, mostra o user)",
     Flag  = "Esp_Name",
     Value = false,
     Callback = function(state)
@@ -1684,7 +1680,6 @@ FeaturesSection:Toggle({
 
 FeaturesSection:Toggle({
     Title = "Esp Distance",
-    Desc  = "Mostra a distância até o jogador",
     Flag  = "Esp_Distance",
     Value = false,
     Callback = function(state)
@@ -1695,7 +1690,6 @@ FeaturesSection:Toggle({
 
 FeaturesSection:Toggle({
     Title = "Esp Health",
-    Desc  = "Mostra a barra de vida dos jogadores",
     Flag  = "Esp_Health",
     Value = false,
     Callback = function(state)
@@ -1706,7 +1700,6 @@ FeaturesSection:Toggle({
 
 FeaturesSection:Toggle({
     Title = "Esp Highlight",
-    Desc  = "Contorno e brilho ao redor dos jogadores, dá pra ver através da parede",
     Flag  = "Esp_Highlight",
     Value = false,
     Callback = function(state)
@@ -1717,7 +1710,6 @@ FeaturesSection:Toggle({
 
 FeaturesSection:Toggle({
     Title = "Esp Box Corner",
-    Desc  = "Caixa em cantos ao redor dos jogadores",
     Flag  = "Esp_BoxCorner",
     Value = false,
     Callback = function(state)
@@ -1730,7 +1722,6 @@ local OptionsSection = newSection(ESPTab, "ESP Options", "sliders-horizontal")
 
 OptionsSection:Slider({
     Title = "Max Distance",
-    Desc  = "Distância máxima para mostrar o ESP (studs)",
     Flag  = "Esp_MaxDistance",
     Step  = 50,
     Value = { Min = 100, Max = 600, Default = 600 },
@@ -1742,7 +1733,6 @@ OptionsSection:Slider({
 
 OptionsSection:Colorpicker({
     Title   = "Esp Color",
-    Desc    = "Cor do nome, da caixa e do highlight (padrão: branco)",
     Flag    = "Esp_Color",
     Default = Color3.fromRGB(255, 255, 255),
     Callback = function(color)
@@ -1755,7 +1745,6 @@ OptionsSection:Colorpicker({
 
 OptionsSection:Slider({
     Title = "Highlight Transparency",
-    Desc  = "Transparência do preenchimento do Esp Highlight. 0 = bem cheio, 100 = só o contorno",
     Flag  = "Esp_HighlightTransparency",
     Step  = 5,
     Value = { Min = 0, Max = 100, Default = 100 },
@@ -1776,7 +1765,6 @@ local ProtectionSection = newSection(MiscTab, "Protection", "shield")
 
 ProtectionSection:Toggle({
     Title = "Anti-Fling",
-    Desc  = "Impede que outros jogadores te arremessem (sem colisão com eles + corta velocidade absurda)",
     Flag  = "Misc_AntiFling",
     Value = false,
     Callback = function(state)
@@ -1795,7 +1783,6 @@ local InterfaceSection = newSection(SettingsTab, "Interface", "palette")
 
 InterfaceSection:Toggle({
     Title = "Transparent",
-    Desc  = "Deixa o fundo da janela semitransparente",
     Flag  = "Theme_Transparent",
     Value = true,
     Callback = function(state)
@@ -1808,7 +1795,6 @@ InterfaceSection:Toggle({
 
 local MenuKeybind = InterfaceSection:Keybind({
     Title = "Menu Key",
-    Desc  = "Tecla para abrir e fechar a janela",
     Flag  = "UI_MenuKey",
     Value = "RightShift",
     Callback = function(key)
@@ -1821,7 +1807,6 @@ local ConfigSection = newSection(SettingsTab, "Configuration", "save")
 
 ConfigSection:Button({
     Title = "Save",
-    Desc  = "Salva agora todas as suas configurações",
     Icon  = "save",
     Callback = function()
         if not Config then
@@ -1841,7 +1826,6 @@ ConfigSection:Button({
 
 ConfigSection:Button({
     Title = "Unload Script",
-    Desc  = "Remove o script, desliga tudo e fecha a janela",
     Icon  = "trash-2",
     Callback = function()
         confirmUnload()
