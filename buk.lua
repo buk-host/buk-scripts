@@ -1,17 +1,18 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.8
+    TSB BU  |  by Nobody  |  v4.9
     UI  : WindUI
     Abas: Lock On | ESP | Misc | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
+
+    v4.9:
+      - Janela de Perfil agora mostra só o Desempenho (FPS e Ping)
 
     v4.8:
       - Avatar no canto da janela: nome fixo "Player Feio" no lugar do nome
         real (que não cabia); continua clicável e abre o Perfil
 
     v4.6:
-      - Clicar no avatar (canto da janela) abre a janela de Perfil:
-        perfil, servidor (JobId copiável), FPS/Ping, personagem e os
-        5 players mais perto
+      - Clicar no avatar (canto da janela) abre uma janela de Perfil
 
     v4.5:
       - Removidas as descrições (texto embaixo do título) de todas as
@@ -36,7 +37,7 @@
       - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.8"
+local VERSION = "4.9"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -1544,19 +1545,13 @@ end)
 --------------------------------------------------------------------
 -- Perfil (janela própria, fora da WindUI; abre ao clicar no avatar)
 --------------------------------------------------------------------
--- * Perfil: User ID e idade da conta (com botão de copiar)
--- * Servidor: jogo, PlaceId, JobId (copiar), jogadores e tempo ativo
--- * Desempenho: FPS e Ping ao vivo
--- * Personagem: vida, velocidade e posição (copiar)
--- * Players mais perto: os 5 mais próximos, com distância e vida
--- A janela é arrastável e só atualiza enquanto está aberta.
+-- * Mostra só o Desempenho: FPS e Ping ao vivo
+-- * A janela é arrastável e só atualiza enquanto está aberta.
 local Profile = {
     Gui     = nil,
     Main    = nil,
     Visible = false,
     Rows    = {},
-    Near    = {},
-    PosText = "",
     Time    = 0,
     Frames  = 0,
     FPS     = 0,
@@ -1575,8 +1570,6 @@ do
         Bad    = Color3.fromHex("#ef4444"),
     }
 
-    local NEAR_COUNT = 5
-
     local function make(class, props, parent)
         local obj = Instance.new(class)
         for key, value in pairs(props) do
@@ -1584,31 +1577,6 @@ do
         end
         obj.Parent = parent
         return obj
-    end
-
-    local function copyText(text, label)
-        local clip = setclipboard or toclipboard
-        if type(clip) ~= "function" then
-            notify("Seu executor não suporta copiar para a área de transferência.", "x", 3)
-            return
-        end
-        local ok = pcall(clip, tostring(text))
-        if ok then
-            notify(label .. " copiado!", "check", 2)
-        else
-            notify("Não consegui copiar.", "x", 3)
-        end
-    end
-
-    local function fmtTime(seconds)
-        seconds = floor(seconds)
-        local h = floor(seconds / 3600)
-        local m = floor((seconds % 3600) / 60)
-        local s = seconds % 60
-        if h > 0 then
-            return string.format("%dh %02dm", h, m)
-        end
-        return string.format("%dm %02ds", m, s)
     end
 
     local function getPing()
@@ -1621,23 +1589,13 @@ do
         return nil
     end
 
-    local function healthColor(pct)
-        if pct >= 60 then
-            return PF.Good
-        elseif pct >= 30 then
-            return PF.Warn
-        end
-        return PF.Bad
-    end
-
-    -- Atualiza todos os textos da janela
+    -- Atualiza FPS e Ping
     local function updateProfile()
         local R = Profile.Rows
         if not Profile.Gui or not R.FPS then
             return
         end
 
-        -- Desempenho
         local fps = Profile.FPS
         if fps > 0 then
             R.FPS.Text       = tostring(fps)
@@ -1651,71 +1609,6 @@ do
         else
             R.Ping.Text       = "—"
             R.Ping.TextColor3 = PF.Muted
-        end
-
-        -- Servidor
-        R.Players.Text = #Players:GetPlayers() .. " / " .. Players.MaxPlayers
-        R.Uptime.Text  = fmtTime(Workspace.DistributedGameTime)
-
-        -- Personagem
-        local hum, root = getRig()
-        if hum and root then
-            local hp    = hum.Health
-            local maxHp = max(hum.MaxHealth, 1)
-            local pct   = floor(hp / maxHp * 100 + 0.5)
-            R.Health.Text       = floor(hp + 0.5) .. " / " .. floor(maxHp + 0.5) .. " (" .. pct .. "%)"
-            R.Health.TextColor3 = healthColor(pct)
-
-            local v = root.AssemblyLinearVelocity
-            R.Speed.Text = floor(Vector3.new(v.X, 0, v.Z).Magnitude + 0.5) .. " studs/s"
-
-            local p = root.Position
-            Profile.PosText = string.format("%d, %d, %d", floor(p.X + 0.5), floor(p.Y + 0.5), floor(p.Z + 0.5))
-            R.Pos.Text = Profile.PosText
-        else
-            R.Health.Text       = "—"
-            R.Health.TextColor3 = PF.Muted
-            R.Speed.Text        = "—"
-            R.Pos.Text          = "—"
-            Profile.PosText     = ""
-        end
-
-        -- Players mais perto
-        local list = {}
-        if root then
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer and plr.Character then
-                    local theirHum  = plr.Character:FindFirstChildOfClass("Humanoid")
-                    local theirRoot = plr.Character:FindFirstChild("HumanoidRootPart")
-                    if theirHum and theirRoot and theirHum.Health > 0 then
-                        table.insert(list, {
-                            Name  = plr.DisplayName ~= "" and plr.DisplayName or plr.Name,
-                            Dist  = (theirRoot.Position - root.Position).Magnitude,
-                            Pct   = floor(theirHum.Health / max(theirHum.MaxHealth, 1) * 100 + 0.5),
-                        })
-                    end
-                end
-            end
-            table.sort(list, function(a, b)
-                return a.Dist < b.Dist
-            end)
-        end
-
-        for i = 1, NEAR_COUNT do
-            local slot  = Profile.Near[i]
-            local entry = list[i]
-            if slot then
-                if entry then
-                    slot.Key.Text        = entry.Name
-                    slot.Key.TextColor3  = PF.Text
-                    slot.Val.Text        = floor(entry.Dist + 0.5) .. "m  ·  " .. entry.Pct .. "%"
-                    slot.Val.TextColor3  = healthColor(entry.Pct)
-                else
-                    slot.Key.Text        = i == 1 and "Ninguém por perto" or ""
-                    slot.Key.TextColor3  = PF.Muted
-                    slot.Val.Text        = ""
-                end
-            end
         end
     end
 
@@ -1747,8 +1640,8 @@ do
             return false
         end
 
-        local width  = isMobile and 250 or 290
-        local height = isMobile and 270 or 380
+        local width  = isMobile and 220 or 250
+        local height = 150
         local cam    = Workspace.CurrentCamera
         local vp     = cam and cam.ViewportSize or Vector2.new(800, 600)
 
@@ -1831,29 +1724,22 @@ do
             BorderSizePixel  = 0,
         }, main)
 
-        -- Conteúdo (rola se não couber)
-        local scroll = make("ScrollingFrame", {
+        -- Conteúdo
+        local content = make("Frame", {
             Name                   = "Content",
             BackgroundTransparency = 1,
-            BorderSizePixel        = 0,
             Position               = UDim2.fromOffset(0, 58),
             Size                   = UDim2.new(1, 0, 1, -62),
-            CanvasSize             = UDim2.new(0, 0, 0, 0),
-            AutomaticCanvasSize    = Enum.AutomaticSize.Y,
-            ScrollBarThickness     = 3,
-            ScrollBarImageColor3   = PF.Line,
-            ScrollingDirection     = Enum.ScrollingDirection.Y,
         }, main)
         make("UIListLayout", {
             SortOrder = Enum.SortOrder.LayoutOrder,
             Padding   = UDim.new(0, 2),
-        }, scroll)
+        }, content)
         make("UIPadding", {
             PaddingLeft   = UDim.new(0, 12),
             PaddingRight  = UDim.new(0, 12),
             PaddingTop    = UDim.new(0, 2),
-            PaddingBottom = UDim.new(0, 8),
-        }, scroll)
+        }, content)
 
         local order = 0
         local function nextOrder()
@@ -1861,132 +1747,52 @@ do
             return order
         end
 
-        local function section(title)
-            make("TextLabel", {
-                LayoutOrder            = nextOrder(),
-                Size                   = UDim2.new(1, 0, 0, 26),
-                BackgroundTransparency = 1,
-                Font                   = Enum.Font.GothamBold,
-                TextSize               = 11,
-                TextColor3             = PF.Accent,
-                TextXAlignment         = Enum.TextXAlignment.Left,
-                TextYAlignment         = Enum.TextYAlignment.Bottom,
-                Text                   = title,
-            }, scroll)
-        end
+        make("TextLabel", {
+            LayoutOrder            = nextOrder(),
+            Size                   = UDim2.new(1, 0, 0, 26),
+            BackgroundTransparency = 1,
+            Font                   = Enum.Font.GothamBold,
+            TextSize               = 11,
+            TextColor3             = PF.Accent,
+            TextXAlignment         = Enum.TextXAlignment.Left,
+            TextYAlignment         = Enum.TextYAlignment.Bottom,
+            Text                   = "Desempenho",
+        }, content)
 
-        -- Linha: nome à esquerda, valor à direita (e botão Copiar se tiver getter)
-        -- Retorna o texto do valor e o texto do nome
-        local function row(name, copyGetter)
+        -- Linha: nome à esquerda, valor à direita
+        local function row(name)
             local frame = make("Frame", {
                 LayoutOrder            = nextOrder(),
                 Size                   = UDim2.new(1, 0, 0, 22),
                 BackgroundTransparency = 1,
-            }, scroll)
+            }, content)
 
-            local key = make("TextLabel", {
+            make("TextLabel", {
                 BackgroundTransparency = 1,
                 Size                   = UDim2.new(0.42, 0, 1, 0),
                 Font                   = Enum.Font.Gotham,
                 TextSize               = 12,
                 TextColor3             = PF.Muted,
                 TextXAlignment         = Enum.TextXAlignment.Left,
-                TextTruncate           = Enum.TextTruncate.AtEnd,
                 Text                   = name,
             }, frame)
 
-            local rightPad = copyGetter and 48 or 0
-            local val = make("TextLabel", {
+            return make("TextLabel", {
                 BackgroundTransparency = 1,
                 Position               = UDim2.new(0.42, 0, 0, 0),
-                Size                   = UDim2.new(0.58, -rightPad, 1, 0),
+                Size                   = UDim2.new(0.58, 0, 1, 0),
                 Font                   = Enum.Font.GothamMedium,
                 TextSize               = 12,
                 TextColor3             = PF.Text,
                 TextXAlignment         = Enum.TextXAlignment.Right,
-                TextTruncate           = Enum.TextTruncate.AtEnd,
                 Text                   = "...",
             }, frame)
-
-            if copyGetter then
-                local btn = make("TextButton", {
-                    AutoButtonColor  = false,
-                    Size             = UDim2.fromOffset(42, 16),
-                    Position         = UDim2.new(1, -42, 0.5, -8),
-                    BackgroundColor3 = PF.Row,
-                    BorderSizePixel  = 0,
-                    Font             = Enum.Font.GothamMedium,
-                    TextSize         = 10,
-                    TextColor3       = PF.Muted,
-                    Text             = "Copiar",
-                }, frame)
-                make("UICorner", { CornerRadius = UDim.new(0, 4) }, btn)
-                connect(btn.MouseButton1Click, function()
-                    local text = copyGetter()
-                    if text and text ~= "" then
-                        copyText(text, name)
-                    else
-                        notify("Nada para copiar ainda.", "x", 2)
-                    end
-                end)
-            end
-
-            return val, key
         end
 
         local R = Profile.Rows
         table.clear(R)
-        table.clear(Profile.Near)
-
-        section("Perfil")
-        R.UserId = row("User ID", function()
-            return tostring(LocalPlayer.UserId)
-        end)
-        R.Age = row("Idade da conta")
-
-        section("Servidor")
-        R.Game    = row("Jogo")
-        R.PlaceId = row("PlaceId", function()
-            return tostring(game.PlaceId)
-        end)
-        R.JobId   = row("JobId", function()
-            return game.JobId
-        end)
-        R.Players = row("Jogadores")
-        R.Uptime  = row("Servidor ativo há")
-
-        section("Desempenho")
         R.FPS  = row("FPS")
         R.Ping = row("Ping")
-
-        section("Personagem")
-        R.Health = row("Vida")
-        R.Speed  = row("Velocidade")
-        R.Pos    = row("Posição", function()
-            return Profile.PosText
-        end)
-
-        section("Players mais perto")
-        for i = 1, NEAR_COUNT do
-            local val, key = row("")
-            Profile.Near[i] = { Key = key, Val = val }
-        end
-
-        -- Valores que não mudam
-        R.UserId.Text  = tostring(LocalPlayer.UserId)
-        R.Age.Text     = LocalPlayer.AccountAge .. " dias"
-        R.PlaceId.Text = tostring(game.PlaceId)
-        R.JobId.Text   = game.JobId ~= "" and (string.sub(game.JobId, 1, 8) .. "…") or "—"
-        R.Game.Text    = "Carregando..."
-
-        task.spawn(function()
-            local ok, info = pcall(function()
-                return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
-            end)
-            if R.Game and R.Game.Parent then
-                R.Game.Text = (ok and info and info.Name) or "—"
-            end
-        end)
 
         -- Arrastar pelo cabeçalho (limitado à tela)
         local dragging, dragStart, startPos = false, nil, nil
