@@ -1,8 +1,12 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.9
+    TSB BU  |  by Nobody  |  v4.10
     UI  : WindUI
     Abas: Lock On | ESP | Misc | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
+
+    v4.10:
+      - Janela de Desempenho bem menor (boa pro celular), sem avatar e
+        sem nome; arrasta segurando em qualquer parte dela
 
     v4.9:
       - Janela de Perfil agora mostra só o Desempenho (FPS e Ping)
@@ -37,7 +41,7 @@
       - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.9"
+local VERSION = "4.10"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -1543,10 +1547,10 @@ loop(RunService.Heartbeat, "Anti-Fling (velocidade)", function()
 end)
 
 --------------------------------------------------------------------
--- Perfil (janela própria, fora da WindUI; abre ao clicar no avatar)
+-- Desempenho (janela própria, fora da WindUI; abre ao clicar no avatar)
 --------------------------------------------------------------------
--- * Mostra só o Desempenho: FPS e Ping ao vivo
--- * A janela é arrastável e só atualiza enquanto está aberta.
+-- * Janela pequena com FPS e Ping ao vivo
+-- * Arrastável e só atualiza enquanto está aberta.
 local Profile = {
     Gui     = nil,
     Main    = nil,
@@ -1636,140 +1640,66 @@ do
             pcall(function()
                 gui:Destroy()
             end)
-            notify("Não consegui abrir a janela de perfil.", "x", 3)
+            notify("Não consegui abrir a janela de desempenho.", "x", 3)
             return false
         end
 
-        local width  = isMobile and 220 or 250
-        local height = 150
+        -- Janela compacta (cabe bem no celular)
+        local width  = isMobile and 126 or 148
+        local height = 74
         local cam    = Workspace.CurrentCamera
         local vp     = cam and cam.ViewportSize or Vector2.new(800, 600)
 
         local main = make("Frame", {
             Name                   = "Main",
             Size                   = UDim2.fromOffset(width, height),
-            Position               = UDim2.fromOffset(max(8, vp.X - width - 16), max(8, (vp.Y - height) / 2)),
+            Position               = UDim2.fromOffset(max(8, vp.X - width - 12), max(8, vp.Y * 0.35)),
             BackgroundColor3       = PF.Bg,
             BackgroundTransparency = 0.05,
             BorderSizePixel        = 0,
             Active                 = true,
             Visible                = false,
         }, gui)
-        make("UICorner", { CornerRadius = UDim.new(0, 10) }, main)
+        make("UICorner", { CornerRadius = UDim.new(0, 9) }, main)
         make("UIStroke", { Color = PF.Line, Thickness = 1 }, main)
 
-        -- Cabeçalho (arrasta a janela por aqui)
-        local header = make("Frame", {
-            Name                   = "Header",
-            Size                   = UDim2.new(1, 0, 0, 54),
-            BackgroundTransparency = 1,
-            Active                 = true,
-        }, main)
-
-        local avatar = make("ImageLabel", {
-            Name             = "Avatar",
-            Size             = UDim2.fromOffset(34, 34),
-            Position         = UDim2.fromOffset(10, 10),
-            BackgroundColor3 = PF.Row,
-            BorderSizePixel  = 0,
-            Image            = "rbxthumb://type=AvatarHeadShot&id=" .. LocalPlayer.UserId .. "&w=150&h=150",
-        }, header)
-        make("UICorner", { CornerRadius = UDim.new(1, 0) }, avatar)
-
         make("TextLabel", {
-            Name                   = "DisplayName",
+            Name                   = "Title",
             BackgroundTransparency = 1,
-            Position               = UDim2.fromOffset(52, 9),
-            Size                   = UDim2.new(1, -96, 0, 18),
-            Font                   = Enum.Font.GothamBold,
-            TextSize               = 14,
-            TextColor3             = PF.Text,
-            TextXAlignment         = Enum.TextXAlignment.Left,
-            TextTruncate           = Enum.TextTruncate.AtEnd,
-            Text                   = LocalPlayer.DisplayName,
-        }, header)
-
-        make("TextLabel", {
-            Name                   = "UserName",
-            BackgroundTransparency = 1,
-            Position               = UDim2.fromOffset(52, 27),
-            Size                   = UDim2.new(1, -96, 0, 16),
-            Font                   = Enum.Font.Gotham,
-            TextSize               = 12,
-            TextColor3             = PF.Muted,
-            TextXAlignment         = Enum.TextXAlignment.Left,
-            TextTruncate           = Enum.TextTruncate.AtEnd,
-            Text                   = "@" .. LocalPlayer.Name,
-        }, header)
-
-        local close = make("TextButton", {
-            Name             = "Close",
-            AutoButtonColor  = false,
-            Size             = UDim2.fromOffset(26, 26),
-            Position         = UDim2.new(1, -36, 0, 14),
-            BackgroundColor3 = PF.Row,
-            BorderSizePixel  = 0,
-            Font             = Enum.Font.GothamBold,
-            TextSize         = 16,
-            TextColor3       = PF.Muted,
-            Text             = "×",
-        }, header)
-        make("UICorner", { CornerRadius = UDim.new(0, 6) }, close)
-
-        make("Frame", {
-            Name             = "Divider",
-            Size             = UDim2.new(1, -20, 0, 1),
-            Position         = UDim2.fromOffset(10, 53),
-            BackgroundColor3 = PF.Line,
-            BorderSizePixel  = 0,
-        }, main)
-
-        -- Conteúdo
-        local content = make("Frame", {
-            Name                   = "Content",
-            BackgroundTransparency = 1,
-            Position               = UDim2.fromOffset(0, 58),
-            Size                   = UDim2.new(1, 0, 1, -62),
-        }, main)
-        make("UIListLayout", {
-            SortOrder = Enum.SortOrder.LayoutOrder,
-            Padding   = UDim.new(0, 2),
-        }, content)
-        make("UIPadding", {
-            PaddingLeft   = UDim.new(0, 12),
-            PaddingRight  = UDim.new(0, 12),
-            PaddingTop    = UDim.new(0, 2),
-        }, content)
-
-        local order = 0
-        local function nextOrder()
-            order = order + 1
-            return order
-        end
-
-        make("TextLabel", {
-            LayoutOrder            = nextOrder(),
-            Size                   = UDim2.new(1, 0, 0, 26),
-            BackgroundTransparency = 1,
+            Position               = UDim2.fromOffset(10, 5),
+            Size                   = UDim2.new(1, -36, 0, 18),
             Font                   = Enum.Font.GothamBold,
             TextSize               = 11,
             TextColor3             = PF.Accent,
             TextXAlignment         = Enum.TextXAlignment.Left,
-            TextYAlignment         = Enum.TextYAlignment.Bottom,
             Text                   = "Desempenho",
-        }, content)
+        }, main)
+
+        local close = make("TextButton", {
+            Name             = "Close",
+            AutoButtonColor  = false,
+            Size             = UDim2.fromOffset(20, 20),
+            Position         = UDim2.new(1, -26, 0, 4),
+            BackgroundColor3 = PF.Row,
+            BorderSizePixel  = 0,
+            Font             = Enum.Font.GothamBold,
+            TextSize         = 14,
+            TextColor3       = PF.Muted,
+            Text             = "×",
+        }, main)
+        make("UICorner", { CornerRadius = UDim.new(0, 5) }, close)
 
         -- Linha: nome à esquerda, valor à direita
-        local function row(name)
+        local function row(name, y)
             local frame = make("Frame", {
-                LayoutOrder            = nextOrder(),
-                Size                   = UDim2.new(1, 0, 0, 22),
+                Position               = UDim2.fromOffset(10, y),
+                Size                   = UDim2.new(1, -20, 0, 18),
                 BackgroundTransparency = 1,
-            }, content)
+            }, main)
 
             make("TextLabel", {
                 BackgroundTransparency = 1,
-                Size                   = UDim2.new(0.42, 0, 1, 0),
+                Size                   = UDim2.new(0.4, 0, 1, 0),
                 Font                   = Enum.Font.Gotham,
                 TextSize               = 12,
                 TextColor3             = PF.Muted,
@@ -1779,8 +1709,8 @@ do
 
             return make("TextLabel", {
                 BackgroundTransparency = 1,
-                Position               = UDim2.new(0.42, 0, 0, 0),
-                Size                   = UDim2.new(0.58, 0, 1, 0),
+                Position               = UDim2.new(0.4, 0, 0, 0),
+                Size                   = UDim2.new(0.6, 0, 1, 0),
                 Font                   = Enum.Font.GothamMedium,
                 TextSize               = 12,
                 TextColor3             = PF.Text,
@@ -1791,16 +1721,17 @@ do
 
         local R = Profile.Rows
         table.clear(R)
-        R.FPS  = row("FPS")
-        R.Ping = row("Ping")
+        R.FPS  = row("FPS", 28)
+        R.Ping = row("Ping", 48)
 
-        -- Arrastar pelo cabeçalho (limitado à tela)
-        local dragging, dragStart, startPos = false, nil, nil
+        -- Arrastar segurando em qualquer parte da janela (limitado à tela)
+        local dragging, moved, dragStart, startPos = false, false, nil, nil
 
-        connect(header.InputBegan, function(input)
+        connect(main.InputBegan, function(input)
             if input.UserInputType == Enum.UserInputType.MouseButton1
                 or input.UserInputType == Enum.UserInputType.Touch then
                 dragging  = true
+                moved     = false
                 dragStart = input.Position
                 startPos  = main.Position
             end
@@ -1812,7 +1743,12 @@ do
             end
             if input.UserInputType == Enum.UserInputType.MouseMovement
                 or input.UserInputType == Enum.UserInputType.Touch then
-                local delta  = input.Position - dragStart
+                local delta = input.Position - dragStart
+                -- só começa a mover depois de arrastar um pouquinho (não atrapalha o toque no ×)
+                if not moved and delta.Magnitude < 4 then
+                    return
+                end
+                moved = true
                 local camera = Workspace.CurrentCamera
                 local size   = camera and camera.ViewportSize or Vector2.new(800, 600)
                 local x = clamp(startPos.X.Offset + delta.X, 0, max(0, size.X - main.AbsoluteSize.X))
