@@ -1,8 +1,12 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.2
+    TSB BU  |  by Nobody  |  v4.3
     UI  : WindUI
     Abas: Lock On | ESP | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
+
+    v4.3:
+      - Esp Highlight: slider "Highlight Transparency" (0 = bem cheio,
+        100 = só o contorno)
 
     v4.2:
       - ESP: "Esp Chams" virou "Esp Highlight"; novo "Esp Distance"
@@ -12,7 +16,7 @@
       - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.2"
+local VERSION = "4.3"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -262,6 +266,7 @@ local ESP = {
     Distance     = false,
     MaxDistance  = 5000,
     Color        = Color3.fromRGB(255, 255, 255),
+    HLAlpha      = 0.65, -- transparência do preenchimento do Highlight
     Objects      = {},
     Active       = false,
 }
@@ -705,6 +710,14 @@ local function applyHighlightColor()
     end
 end
 
+local function applyHighlightAlpha()
+    for _, hl in pairs(Highlight.Items) do
+        pcall(function()
+            hl.FillTransparency = ESP.HLAlpha
+        end)
+    end
+end
+
 local function updateHighlight()
     if not ESP.Highlight then
         if next(Highlight.Items) ~= nil or Highlight.Folder then
@@ -742,7 +755,7 @@ local function updateHighlight()
                     hl = Instance.new("Highlight")
                     hl.Name                = "Highlight"
                     hl.FillColor           = ESP.Color
-                    hl.FillTransparency    = 0.65
+                    hl.FillTransparency    = ESP.HLAlpha
                     hl.OutlineColor        = ESP.Color
                     hl.OutlineTransparency = 0
                     hl.DepthMode           = Enum.HighlightDepthMode.AlwaysOnTop
@@ -1625,6 +1638,19 @@ OptionsSection:Colorpicker({
         ESP.Color = color
         applyESPColor()
         applyHighlightColor()
+        queueSave()
+    end,
+})
+
+OptionsSection:Slider({
+    Title = "Highlight Transparency",
+    Desc  = "Transparência do preenchimento do Esp Highlight. 0 = bem cheio, 100 = só o contorno",
+    Flag  = "Esp_HighlightTransparency",
+    Step  = 5,
+    Value = { Min = 0, Max = 100, Default = 65 },
+    Callback = function(value)
+        ESP.HLAlpha = clamp(value, 0, 100) / 100
+        applyHighlightAlpha()
         queueSave()
     end,
 })
