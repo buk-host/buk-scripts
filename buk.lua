@@ -1,8 +1,17 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.10
+    TSB BU  |  by Nobody  |  v4.11
     UI  : WindUI
     Abas: Lock On | ESP | Misc | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
+
+    v4.11:
+      - Lock On sem delay:
+          * a câmera trava seco no alvo (Smoothness removido)
+          * o lock liga na hora que você encosta no botão (antes só
+            ligava quando soltava o dedo)
+          * o lock roda por último no frame, então nenhum script do jogo
+            mexe na câmera depois da nossa mira
+          * o botão troca de cor mais rápido
 
     v4.10:
       - Janela de Desempenho bem menor (boa pro celular), sem avatar e
@@ -41,7 +50,7 @@
       - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.10"
+local VERSION = "4.11"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -882,7 +891,6 @@ local Lock = {
     Select     = "Nearest",  -- Nearest | Closest To Center
     Part       = "Head",     -- Head | Body
     MaxDist    = 200,
-    Smooth     = 0,          -- 0 = trava seco | 0.9 = bem suave
     StickDist  = 4,          -- distância atrás do alvo no modo Stick
     PosLocked  = false,      -- trava de posição do botão
     BtnSize    = 80,
@@ -980,7 +988,7 @@ local function tweenProps(obj, props, time)
     local ok = pcall(function()
         TweenService:Create(
             obj,
-            TweenInfo.new(time or 0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+            TweenInfo.new(time or 0.05, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
             props
         ):Play()
     end)
@@ -1321,8 +1329,11 @@ local function buildLockButton()
         setLockPos(size.X - Lock.BtnSize - 24, size.Y * 0.45)
     end
 
-    -- Toque: abre/solta o lock. Arrastar: move o botão (se não estiver travado)
+    -- Toque: liga/solta o lock NA HORA em que você encosta (sem esperar soltar
+    -- o dedo). Se virar um arrasto, o toque é desfeito e o botão se move
+    -- (se a posição não estiver travada).
     local pressInput, pressStart, btnStartX, btnStartY, dragged = nil, nil, 0, 0, false
+    local prevTarget = nil -- alvo que existia antes do toque (pra desfazer no arrasto)
 
     connect(btn.InputBegan, function(input)
         local t = input.UserInputType
@@ -1331,7 +1342,9 @@ local function buildLockButton()
             pressStart = input.Position
             btnStartX, btnStartY = Lock.PosX, Lock.PosY
             dragged = false
+            prevTarget = Lock.Target
             tweenProps(scale, { Scale = 0.92 }, 0.08)
+            toggleLock()
         end
     end)
 
@@ -1347,6 +1360,15 @@ local function buildLockButton()
         local dx = input.Position.X - pressStart.X
         local dy = input.Position.Y - pressStart.Y
         if math.abs(dx) + math.abs(dy) > 12 then
+            if not dragged then
+                -- era arrasto, não toque: volta ao estado de antes
+                if prevTarget then
+                    Lock.Target = prevTarget
+                    updateLockButton()
+                else
+                    releaseLock()
+                end
+            end
             dragged = true
         end
         if dragged and not Lock.PosLocked then
@@ -1366,14 +1388,11 @@ local function buildLockButton()
 
         pressInput = nil
         tweenProps(scale, { Scale = 1 }, 0.12)
-        if dragged then
-            if not Lock.PosLocked then
-                saveLockPos()
-            end
-        else
-            toggleLock()
+        if dragged and not Lock.PosLocked then
+            saveLockPos()
         end
         dragged = false
+        prevTarget = nil
     end)
 
     updateLockButton()
@@ -1419,22 +1438,17 @@ local function lockStep()
             root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         end
     elseif cam then
-        -- sobe a câmera e continua olhando para o alvo
-        local from  = cam.CFrame.Position + Vector3.new(0, Lock.CamHeight, 0)
-        local goal  = CFrame.new(from, part.Position)
-        local alpha = 1 - Lock.Smooth
-        if alpha >= 1 then
-            cam.CFrame = goal
-        else
-            cam.CFrame = cam.CFrame:Lerp(goal, alpha)
-        end
+        -- sobe a câmera e trava seco no alvo (sem suavização, sem delay)
+        local from = cam.CFrame.Position + Vector3.new(0, Lock.CamHeight, 0)
+        cam.CFrame = CFrame.new(from, part.Position)
     end
 
     updateLockDot(part)
 end
 
--- Depois da câmera padrão do Roblox, para a nossa mira valer
-RunService:BindToRenderStep(LOCK_STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
+-- Por último no frame (depois da câmera do Roblox e de qualquer script do
+-- jogo), para a nossa mira sempre valer e não ter nem 1 frame de atraso
+RunService:BindToRenderStep(LOCK_STEP_NAME, Enum.RenderPriority.Last.Value + 1, function()
     local ok, err = pcall(lockStep)
     if not ok then
         warnOnce("Lock On", err)
@@ -1953,19 +1967,6 @@ ButtonSection:Slider({
     Value = { Min = 60, Max = 140, Default = 80 },
     Callback = function(value)
         resizeLockButton(clamp(value, 60, 140))
-        queueSave()
-    end,
-})
-
-local CameraSection = newSection(LockTab, "Camera", "camera")
-
-CameraSection:Slider({
-    Title = "Smoothness",
-    Flag  = "Lock_Smoothness",
-    Step  = 5,
-    Value = { Min = 0, Max = 90, Default = 0 },
-    Callback = function(value)
-        Lock.Smooth = value / 100
         queueSave()
     end,
 })
