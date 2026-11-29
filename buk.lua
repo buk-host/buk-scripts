@@ -1,8 +1,16 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.11
+    TSB BU  |  by Nobody  |  v4.12
     UI  : WindUI
-    Abas: Lock On | ESP | Misc | Settings
+    Abas: Lock On | Combo | ESP | Misc | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
+
+    v4.12:
+      - Nova aba "Combo": botão na tela que manda os socos (M1), pula e dá
+        mais um soco junto com o pulo. Dá pra arrastar o botão e ajustar
+        quantos socos, o tempo entre eles e o tempo do soco do pulo
+      - "Lock Buttons Position" e "Buttons Size" valem pros dois botões
+      - Lock On: com a posição travada, uma tremida no dedo não cancela
+        mais o toque
 
     v4.11:
       - Lock On sem delay:
@@ -50,7 +58,7 @@
       - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.11"
+local VERSION = "4.12"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -1359,7 +1367,9 @@ local function buildLockButton()
 
         local dx = input.Position.X - pressStart.X
         local dy = input.Position.Y - pressStart.Y
-        if math.abs(dx) + math.abs(dy) > 12 then
+        -- com a posição travada o botão não se mexe, então tremida no dedo
+        -- não conta como arrasto e o toque continua valendo
+        if not Lock.PosLocked and math.abs(dx) + math.abs(dy) > 12 then
             if not dragged then
                 -- era arrasto, não toque: volta ao estado de antes
                 if prevTarget then
@@ -1371,7 +1381,7 @@ local function buildLockButton()
             end
             dragged = true
         end
-        if dragged and not Lock.PosLocked then
+        if dragged then
             setLockPos(btnStartX + dx, btnStartY + dy)
         end
     end)
@@ -1456,6 +1466,375 @@ RunService:BindToRenderStep(LOCK_STEP_NAME, Enum.RenderPriority.Last.Value + 1, 
 end)
 
 buildLockButton()
+
+--------------------------------------------------------------------
+-- Combo (botão na tela: socos + pulo com soco)
+--------------------------------------------------------------------
+-- * Um botão "COMBO" fica na tela (dá pra arrastar, igual ao do Lock On).
+-- * Toque: manda os socos (M1), pula e dá mais um soco junto com o pulo.
+-- * Os socos vão pro jogo do mesmo jeito que o clique/toque manda (pelo
+--   RemoteEvent do personagem). Nenhum clique ou tecla virtual é enviado.
+-- * Se o TSB mudar esse remote, os socos não saem e aparece um aviso:
+--   é só ajustar os três nomes logo abaixo.
+local PUNCH_REMOTE  = "Communicate"      -- RemoteEvent dentro do personagem
+local PUNCH_PRESS   = "LeftClick"        -- apertar o M1 (soco)
+local PUNCH_RELEASE = "LeftClickRelease" -- soltar o M1
+
+local Combo = {
+    Punches  = 3,     -- socos antes do pulo
+    Delay    = 0.35,  -- segundos entre os socos
+    JumpWait = 0,     -- segundos entre o pulo e o soco do pulo (0 = juntos)
+    Running  = false,
+    Token    = 0,     -- muda a cada cancelamento (para o combo em andamento)
+    Gui      = nil,
+    Button   = nil,
+    Stroke   = nil,
+    Label    = nil,
+    Sub      = nil,
+    Scale    = nil,
+    PosX     = 0,
+    PosY     = 0,
+}
+
+local COMBO_POS_FILE   = "TSB_BU/ComboButton.txt"
+local COMBO_RUN_ACCENT = Color3.fromRGB(255, 170, 60)
+local COMBO_RUN_BG     = Color3.fromRGB(32, 20, 6)
+
+local function updateComboButton()
+    local btn = Combo.Button
+    if not btn or not btn.Parent then
+        return
+    end
+    local running = Combo.Running
+    local accent  = running and COMBO_RUN_ACCENT or LOCK_IDLE_ACCENT
+    if Combo.Label then
+        tweenProps(Combo.Label, { TextColor3 = accent })
+    end
+    tweenProps(btn, { BackgroundColor3 = running and COMBO_RUN_BG or LOCK_IDLE_BG })
+    if Combo.Stroke then
+        tweenProps(Combo.Stroke, { Color = accent, Transparency = running and 0 or 0.45 })
+    end
+end
+
+local function refreshComboText()
+    if Combo.Sub then
+        Combo.Sub.Text = string.format("x%d + JUMP", Combo.Punches)
+    end
+end
+
+-- Um soco (M1), igual ao que o jogo manda quando você clica/toca
+local function comboPunch()
+    local char   = LocalPlayer.Character
+    local remote = char and char:FindFirstChild(PUNCH_REMOTE)
+    if not remote or not remote:IsA("RemoteEvent") then
+        return false
+    end
+    remote:FireServer({ Goal = PUNCH_PRESS, Mobile = true })
+    task.delay(0.04, function()
+        pcall(function()
+            remote:FireServer({ Goal = PUNCH_RELEASE, Mobile = true })
+        end)
+    end)
+    return true
+end
+
+local function comboJump()
+    local hum = getRig()
+    if not hum or hum.Health <= 0 then
+        return
+    end
+    hum.Jump = true
+    pcall(function()
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+    end)
+end
+
+-- Para o combo que estiver rodando (os socos que faltam não saem)
+local function cancelCombo()
+    Combo.Token   = Combo.Token + 1
+    Combo.Running = false
+    updateComboButton()
+end
+
+-- Socos, depois pulo + soco juntos. Tocar de novo enquanto roda não faz nada.
+local function runCombo()
+    if Combo.Running then
+        return
+    end
+    local hum = getRig()
+    if not hum or hum.Health <= 0 then
+        return
+    end
+
+    Combo.Token   = Combo.Token + 1
+    Combo.Running = true
+    local id = Combo.Token
+    updateComboButton()
+
+    task.spawn(function()
+        -- ainda é este combo, o script está ligado e você está vivo?
+        local function alive()
+            local h = getRig()
+            return id == Combo.Token and not Unloaded and h ~= nil and h.Health > 0
+        end
+
+        local ok, err = pcall(function()
+            for _ = 1, Combo.Punches do
+                if not alive() then
+                    return
+                end
+                if not comboPunch() then
+                    notify("Não achei o remote de soco do jogo (o TSB deve ter mudado).", "x", 4)
+                    return
+                end
+                task.wait(Combo.Delay)
+            end
+
+            if not alive() then
+                return
+            end
+            comboJump()
+            if Combo.JumpWait > 0 then
+                task.wait(Combo.JumpWait)
+                if not alive() then
+                    return
+                end
+            end
+            comboPunch()
+        end)
+        if not ok then
+            warnOnce("Combo", err)
+        end
+
+        if id == Combo.Token then
+            Combo.Running = false
+            updateComboButton()
+        end
+    end)
+end
+
+local function clampComboPos(x, y)
+    local size = Combo.Gui and Combo.Gui.AbsoluteSize or Vector2.new(1280, 720)
+    local s = Lock.BtnSize
+    return clamp(x, 0, max(size.X - s, 0)), clamp(y, 0, max(size.Y - s, 0))
+end
+
+local function setComboPos(x, y)
+    x, y = clampComboPos(x, y)
+    Combo.PosX, Combo.PosY = x, y
+    if Combo.Button then
+        -- (x, y) é o canto de cima à esquerda; o botão usa o centro como âncora
+        local half = Lock.BtnSize / 2
+        Combo.Button.Position = UDim2.fromOffset(x + half, y + half)
+    end
+end
+
+local function saveComboPos()
+    if type(writefile) ~= "function" then
+        return
+    end
+    pcall(function()
+        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("TSB_BU") then
+            makefolder("TSB_BU")
+        end
+        writefile(COMBO_POS_FILE, string.format("%d,%d", floor(Combo.PosX + 0.5), floor(Combo.PosY + 0.5)))
+    end)
+end
+
+local function loadComboPos()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then
+        return nil, nil
+    end
+    local ok, text = pcall(function()
+        if isfile(COMBO_POS_FILE) then
+            return readfile(COMBO_POS_FILE)
+        end
+        return nil
+    end)
+    if ok and type(text) == "string" then
+        local x, y = string.match(text, "^%s*(-?%d+)%s*,%s*(-?%d+)")
+        if x and y then
+            return tonumber(x), tonumber(y)
+        end
+    end
+    return nil, nil
+end
+
+local function resizeComboButton(size)
+    if Combo.Button then
+        Combo.Button.Size = UDim2.fromOffset(size, size)
+        setComboPos(Combo.PosX, Combo.PosY) -- mantém dentro da tela
+    end
+end
+
+local function buildComboButton()
+    local gui = Instance.new("ScreenGui")
+    gui.Name           = "TSBBU_Combo"
+    gui.ResetOnSpawn   = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder   = 999
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    if not mountLockGui(gui) then
+        warnOnce("Combo", "não consegui criar o botão na tela")
+        pcall(function()
+            gui:Destroy()
+        end)
+        return
+    end
+    Combo.Gui = gui
+
+    -- Mesmo visual do botão do Lock On: quadrado arredondado escuro
+    local btn = Instance.new("TextButton")
+    btn.Name                   = "Combo"
+    btn.AutoButtonColor        = false
+    btn.AnchorPoint            = Vector2.new(0.5, 0.5)
+    btn.Size                   = UDim2.fromOffset(Lock.BtnSize, Lock.BtnSize)
+    btn.BackgroundColor3       = LOCK_IDLE_BG
+    btn.BackgroundTransparency = 0.15
+    btn.BorderSizePixel        = 0
+    btn.Text                   = ""
+    btn.Parent                 = gui
+    Combo.Button = btn
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0.28, 0)
+    corner.Parent = btn
+
+    local stroke = Instance.new("UIStroke")
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    stroke.Thickness       = 2
+    stroke.Transparency    = 0.45
+    stroke.Color           = LOCK_IDLE_ACCENT
+    stroke.Parent          = btn
+    Combo.Stroke = stroke
+
+    local gradient = Instance.new("UIGradient")
+    gradient.Rotation = 90
+    gradient.Color    = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(175, 175, 185))
+    gradient.Parent   = btn
+
+    local scale = Instance.new("UIScale")
+    scale.Scale  = 1
+    scale.Parent = btn
+    Combo.Scale  = scale
+
+    -- Texto grande: COMBO
+    local label = Instance.new("TextLabel")
+    label.Name                   = "Label"
+    label.BackgroundTransparency = 1
+    label.AnchorPoint            = Vector2.new(0.5, 0.5)
+    label.Position               = UDim2.fromScale(0.5, 0.42)
+    label.Size                   = UDim2.fromScale(0.9, 0.3)
+    label.Font                   = Enum.Font.GothamBold
+    label.Text                   = "COMBO"
+    label.TextColor3             = LOCK_IDLE_ACCENT
+    label.TextScaled             = true
+    label.Parent                 = btn
+    Combo.Label = label
+
+    local labelLimit = Instance.new("UITextSizeConstraint")
+    labelLimit.MinTextSize = 6
+    labelLimit.MaxTextSize = 16
+    labelLimit.Parent      = label
+
+    -- Texto pequeno: o que o combo faz (ex.: "x3 + JUMP")
+    local sub = Instance.new("TextLabel")
+    sub.Name                   = "Sub"
+    sub.BackgroundTransparency = 1
+    sub.AnchorPoint            = Vector2.new(0.5, 0.5)
+    sub.Position               = UDim2.fromScale(0.5, 0.74)
+    sub.Size                   = UDim2.fromScale(0.9, 0.18)
+    sub.Font                   = Enum.Font.Gotham
+    sub.TextColor3             = Color3.fromRGB(170, 170, 180)
+    sub.TextScaled             = true
+    sub.Parent                 = btn
+    Combo.Sub = sub
+    refreshComboText()
+
+    local subLimit = Instance.new("UITextSizeConstraint")
+    subLimit.MinTextSize = 5
+    subLimit.MaxTextSize = 11
+    subLimit.Parent      = sub
+
+    -- posição inicial: a salva, ou logo abaixo do botão do Lock On
+    local sx, sy = loadComboPos()
+    if sx and sy then
+        setComboPos(sx, sy)
+    elseif Lock.Gui then
+        setComboPos(Lock.PosX, Lock.PosY + Lock.BtnSize + 14)
+    else
+        local size = gui.AbsoluteSize
+        setComboPos(size.X - Lock.BtnSize - 24, size.Y * 0.45 + Lock.BtnSize + 14)
+    end
+
+    -- Toque: faz o combo NA HORA em que você encosta. Se virar um arrasto, o
+    -- combo é cancelado e o botão se move (se a posição não estiver travada).
+    local pressInput, pressStart, btnStartX, btnStartY, dragged = nil, nil, 0, 0, false
+
+    connect(btn.InputBegan, function(input)
+        local t = input.UserInputType
+        if t == Enum.UserInputType.Touch or t == Enum.UserInputType.MouseButton1 then
+            pressInput = input
+            pressStart = input.Position
+            btnStartX, btnStartY = Combo.PosX, Combo.PosY
+            dragged = false
+            tweenProps(scale, { Scale = 0.92 }, 0.08)
+            runCombo()
+        end
+    end)
+
+    connect(UserInputService.InputChanged, function(input)
+        if not pressInput then
+            return
+        end
+        local t = input.UserInputType
+        if input ~= pressInput and t ~= Enum.UserInputType.MouseMovement then
+            return
+        end
+
+        local dx = input.Position.X - pressStart.X
+        local dy = input.Position.Y - pressStart.Y
+        -- com a posição travada o botão não se mexe, então tremida no dedo
+        -- não conta como arrasto e o combo continua
+        if not Lock.PosLocked and math.abs(dx) + math.abs(dy) > 12 then
+            if not dragged then
+                cancelCombo() -- era arrasto, não toque
+            end
+            dragged = true
+        end
+        if dragged then
+            setComboPos(btnStartX + dx, btnStartY + dy)
+        end
+    end)
+
+    connect(UserInputService.InputEnded, function(input)
+        if not pressInput then
+            return
+        end
+        local sameMouse = pressInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseButton1
+        if input ~= pressInput and not sameMouse then
+            return
+        end
+
+        pressInput = nil
+        tweenProps(scale, { Scale = 1 }, 0.12)
+        if dragged then
+            saveComboPos()
+        end
+        dragged = false
+    end)
+
+    updateComboButton()
+end
+
+do
+    local okCombo, errCombo = pcall(buildComboButton)
+    if not okCombo then
+        warnOnce("Combo", errCombo)
+    end
+end
 
 --------------------------------------------------------------------
 -- Anti-Fling
@@ -1854,6 +2233,16 @@ local function Cleanup()
         Lock.Label, Lock.Scale, Lock.Parts = nil, nil, {}
     end
 
+    Combo.Token   = Combo.Token + 1 -- para qualquer combo em andamento
+    Combo.Running = false
+    if Combo.Gui then
+        pcall(function()
+            Combo.Gui:Destroy()
+        end)
+        Combo.Gui, Combo.Button, Combo.Stroke = nil, nil, nil
+        Combo.Label, Combo.Sub, Combo.Scale = nil, nil, nil
+    end
+
     env.TSBBU_Unload = nil
 end
 
@@ -1951,7 +2340,7 @@ ButtonSection:Toggle({
 })
 
 ButtonSection:Toggle({
-    Title = "Lock Button Position",
+    Title = "Lock Buttons Position",
     Flag  = "Lock_PosLocked",
     Value = false,
     Callback = function(state)
@@ -1961,15 +2350,82 @@ ButtonSection:Toggle({
 })
 
 ButtonSection:Slider({
-    Title = "Button Size",
+    Title = "Buttons Size",
     Flag  = "Lock_ButtonSize",
     Step  = 5,
     Value = { Min = 60, Max = 140, Default = 80 },
     Callback = function(value)
-        resizeLockButton(clamp(value, 60, 140))
+        local size = clamp(value, 60, 140)
+        resizeLockButton(size)
+        resizeComboButton(size)
         queueSave()
     end,
 })
+
+-- Aba: Combo -------------------------------------------------------
+-- (dentro de pcall: se algo der errado aqui, o resto da interface carrega)
+local okComboTab, errComboTab = pcall(function()
+    local ComboTab = Window:Tab({
+        Title = "Combo",
+        Icon  = "swords",
+    })
+
+    local ComboButtonSection = newSection(ComboTab, "Button", "mouse-pointer-click")
+
+    ComboButtonSection:Toggle({
+        Title = "Show Combo Button",
+        Flag  = "Combo_Show",
+        Value = true,
+        Callback = function(state)
+            if Combo.Gui then
+                Combo.Gui.Enabled = state
+            end
+            if not state then
+                cancelCombo()
+            end
+            queueSave()
+        end,
+    })
+
+    local ComboTimingSection = newSection(ComboTab, "Timing", "timer")
+
+    ComboTimingSection:Slider({
+        Title = "Punches Before Jump",
+        Flag  = "Combo_Punches",
+        Step  = 1,
+        Value = { Min = 1, Max = 4, Default = 3 },
+        Callback = function(value)
+            Combo.Punches = clamp(floor(value + 0.5), 1, 4)
+            refreshComboText()
+            queueSave()
+        end,
+    })
+
+    ComboTimingSection:Slider({
+        Title = "Punch Delay (ms)",
+        Flag  = "Combo_Delay",
+        Step  = 10,
+        Value = { Min = 150, Max = 600, Default = 350 },
+        Callback = function(value)
+            Combo.Delay = clamp(value, 150, 600) / 1000
+            queueSave()
+        end,
+    })
+
+    ComboTimingSection:Slider({
+        Title = "Jump Punch Delay (ms)",
+        Flag  = "Combo_JumpWait",
+        Step  = 10,
+        Value = { Min = 0, Max = 300, Default = 0 },
+        Callback = function(value)
+            Combo.JumpWait = clamp(value, 0, 300) / 1000
+            queueSave()
+        end,
+    })
+end)
+if not okComboTab then
+    warnOnce("Combo (aba)", errComboTab)
+end
 
 -- Aba 2: ESP -------------------------------------------------------
 local ESPTab = Window:Tab({
