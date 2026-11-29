@@ -1,18 +1,16 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.16
+    TSB BU  |  by Nobody  |  v4.17
     UI  : WindUI
     Abas: Lock On | Combo | ESP | Misc | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
 
-    v4.16:
-      - Auto Combo de volta e consertado: o pulo agora sempre sai (se o jogo
-        travar o pulo, o script empurra o personagem pra cima), o soco do
-        pulo usa o remote padrão do TSB se ainda não aprendeu o seu, e tem
-        o modo "Count by Input" caso o hook não pegue seus socos
-      - A janela de Desempenho continua removida
+    v4.17:
+      - Auto Combo agora só PULA depois dos 3 socos (o soco do pulo é você
+        que dá). Removido o soco automático do script e o slider dele
+      - Delay padrão do pulo menor (120 ms)
 ]]
 
-local VERSION = "4.16"
+local VERSION = "4.17"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -1418,7 +1416,7 @@ buildLockButton()
 -- Auto Combo (automático, sem botão)
 --------------------------------------------------------------------
 -- * Fica de olho nos SEUS socos (M1). Quando você dá N socos seguidos
---   (padrão: 3), o script pula e dá mais um soco junto com o pulo.
+--   (padrão: 3), o script só PULA. O soco do pulo é você que dá.
 -- * Os socos são vistos pelo que o próprio jogo manda pro servidor (o
 --   remote do soco). Ele aprende sozinho qual é o remote e os argumentos.
 -- * Se o jogo bloquear o pulo normal, o script empurra o personagem pra
@@ -1427,7 +1425,7 @@ buildLockButton()
 --   (conta os toques/cliques em vez de ler o remote).
 local Combo = {
     Punches  = 3,     -- socos seus antes do pulo
-    Delay    = 0.35,  -- segundos entre o último soco e o pulo
+    Delay    = 0.12,  -- segundos entre o último soco e o pulo
     JumpWait = 0,     -- segundos entre o pulo e o soco do pulo (0 = juntos)
 }
 
@@ -1607,16 +1605,7 @@ local function scheduleJumpPunch()
                 return
             end
 
-            comboJump()
-            if Combo.JumpWait > 0 then
-                task.wait(Combo.JumpWait)
-                if not ready() then
-                    return
-                end
-            end
-            if not comboPunch() then
-                warnOnce("Auto Combo", "não achei o remote do soco (dê um M1 normal uma vez, ou ligue Log Remotes)")
-            end
+            comboJump() -- só pula; o soco do pulo é você que dá
         end)
         Auto.Pending = false
         if not ok then
@@ -2070,20 +2059,9 @@ local okComboTab, errComboTab = pcall(function()
         Title = "Delay Before Jump (ms)",
         Flag  = "Combo_Delay",
         Step  = 10,
-        Value = { Min = 0, Max = 600, Default = 350 },
+        Value = { Min = 0, Max = 600, Default = 120 },
         Callback = function(value)
             Combo.Delay = clamp(value, 0, 600) / 1000
-            queueSave()
-        end,
-    })
-
-    ComboTimingSection:Slider({
-        Title = "Jump Punch Delay (ms)",
-        Flag  = "Combo_JumpWait",
-        Step  = 10,
-        Value = { Min = 0, Max = 300, Default = 0 },
-        Callback = function(value)
-            Combo.JumpWait = clamp(value, 0, 300) / 1000
             queueSave()
         end,
     })
