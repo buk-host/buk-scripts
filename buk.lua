@@ -1,8 +1,19 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.12
+    TSB BU  |  by Nobody  |  v4.13
     UI  : WindUI
     Abas: Lock On | Combo | ESP | Misc | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
+
+    v4.13:
+      - Combo: o script acha o remote de soco sozinho (aceita
+        UnreliableRemoteEvent, procura dentro do personagem e espera ele
+        aparecer logo depois de respawnar)
+      - Combo > Punch Remote (novo): "Detect Punch (M1)" aprende o remote e
+        os argumentos do SEU soco de verdade e salva pra próxima vez.
+        Se o TSB mudar o remote de novo, é só apertar o botão e dar um M1
+      - "Test Punch" manda 1 soco; "Reset Detected" apaga o que foi aprendido
+      - Se não achar nada, o console (F9) mostra o que o jogo mandou na hora
+        do soco, pra dar pra ajustar na mão
 
     v4.12:
       - Nova aba "Combo": botão na tela que manda os socos (M1), pula e dá
@@ -58,7 +69,7 @@
       - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.12"
+local VERSION = "4.13"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -84,6 +95,7 @@ local RunService       = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace        = game:GetService("Workspace")
 local TweenService     = game:GetService("TweenService")
+local HttpService      = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -1474,11 +1486,14 @@ buildLockButton()
 -- * Toque: manda os socos (M1), pula e dá mais um soco junto com o pulo.
 -- * Os socos vão pro jogo do mesmo jeito que o clique/toque manda (pelo
 --   RemoteEvent do personagem). Nenhum clique ou tecla virtual é enviado.
--- * Se o TSB mudar esse remote, os socos não saem e aparece um aviso:
---   é só ajustar os três nomes logo abaixo.
+-- * O remote é procurado sozinho. Se o TSB mudar ele, vá em
+--   Combo > Punch Remote > "Detect Punch (M1)" e dê um soco normal: o
+--   script aprende o remote e os argumentos certos e salva.
+-- * Os três nomes abaixo são só o PADRÃO (usado quando nada foi detectado).
 local PUNCH_REMOTE  = "Communicate"      -- RemoteEvent dentro do personagem
 local PUNCH_PRESS   = "LeftClick"        -- apertar o M1 (soco)
 local PUNCH_RELEASE = "LeftClickRelease" -- soltar o M1
+local PUNCH_FILE    = "TSB_BU/PunchRemote.json"
 
 local Combo = {
     Punches  = 3,     -- socos antes do pulo
@@ -1522,21 +1537,316 @@ local function refreshComboText()
     end
 end
 
--- Um soco (M1), igual ao que o jogo manda quando você clica/toca
-local function comboPunch()
-    local char   = LocalPlayer.Character
-    local remote = char and char:FindFirstChild(PUNCH_REMOTE)
-    if not remote or not remote:IsA("RemoteEvent") then
+--------------------------------------------------------------------
+-- Remote do soco: achado sozinho ou aprendido com o seu soco de verdade
+--------------------------------------------------------------------
+-- Learned: o que o "Detect Punch (M1)" aprendeu
+--   Name    nome do remote
+--   Path    caminho a partir do game (nil = fica dentro do personagem)
+--   Press   argumentos do soco (apertar)
+--   Release argumentos de soltar (pode não existir)
+local Learned = { Name = nil, Path = nil, Press = nil, Release = nil }
+local Learn   = { Listening = false, Hooked = false, Queue = {} }
+
+local function isRemote(obj)
+    return typeof(obj) == "Instance" and obj:IsA("BaseRemoteEvent")
+end
+
+-- Nomes de cima até o remote (ex.: {"ReplicatedStorage", "Remotes", "Hit"})
+local function pathOf(inst)
+    local names, cur = {}, inst
+    while cur and cur ~= game do
+        table.insert(names, 1, cur.Name)
+        cur = cur.Parent
+    end
+    return names
+end
+
+-- Texto curto dos argumentos (só pro console)
+local function describeArgs(args)
+    local first = args[1]
+    if type(first) == "table" then
+        local parts = {}
+        for key, value in pairs(first) do
+            table.insert(parts, tostring(key) .. "=" .. tostring(value))
+            if #parts >= 6 then
+                break
+            end
+        end
+        return "{" .. table.concat(parts, ", ") .. "}"
+    end
+    return tostring(first)
+end
+
+local function saveLearned()
+    if type(writefile) ~= "function" or not Learned.Name then
+        return
+    end
+    -- se os argumentos tiverem algo que o JSON não aceita, vale só nesta sessão
+    pcall(function()
+        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("TSB_BU") then
+            makefolder("TSB_BU")
+        end
+        writefile(PUNCH_FILE, HttpService:JSONEncode({
+            Name    = Learned.Name,
+            Path    = Learned.Path,
+            Press   = Learned.Press,
+            Release = Learned.Release,
+        }))
+    end)
+end
+
+local function loadLearned()
+    if type(readfile) ~= "function" or type(isfile) ~= "function" then
+        return
+    end
+    pcall(function()
+        if not isfile(PUNCH_FILE) then
+            return
+        end
+        local data = HttpService:JSONDecode(readfile(PUNCH_FILE))
+        if type(data) == "table" and type(data.Name) == "string" and type(data.Press) == "table" then
+            Learned.Name    = data.Name
+            Learned.Path    = (type(data.Path) == "table") and data.Path or nil
+            Learned.Press   = data.Press
+            Learned.Release = (type(data.Release) == "table") and data.Release or nil
+        end
+    end)
+end
+
+local function clearLearned()
+    Learned.Name, Learned.Path, Learned.Press, Learned.Release = nil, nil, nil, nil
+    if type(isfile) == "function" and type(delfile) == "function" then
+        pcall(function()
+            if isfile(PUNCH_FILE) then
+                delfile(PUNCH_FILE)
+            end
+        end)
+    end
+end
+
+-- Acha de novo o remote aprendido (some e volta quando você respawna)
+local function resolveLearned()
+    if not Learned.Name then
+        return nil
+    end
+
+    local found
+    if type(Learned.Path) == "table" then
+        found = game
+        for _, name in ipairs(Learned.Path) do
+            found = found and found:FindFirstChild(name)
+        end
+    else
+        local char = LocalPlayer.Character
+        found = char and char:FindFirstChild(Learned.Name, true)
+    end
+
+    if found and found ~= game and isRemote(found) then
+        return found
+    end
+    return nil
+end
+
+-- Retorna: remote, argumentos de apertar, argumentos de soltar (ou nil)
+local function getPunchTarget()
+    local char = LocalPlayer.Character
+    if not char then
+        return nil
+    end
+
+    -- 1) o que o "Detect Punch (M1)" aprendeu
+    local learned = resolveLearned()
+    if learned then
+        return learned, Learned.Press, Learned.Release
+    end
+
+    -- 2) o nome padrão (em qualquer lugar do personagem; espera um pouco
+    --    caso você tenha acabado de respawnar)
+    local remote = char:FindFirstChild(PUNCH_REMOTE, true) or char:WaitForChild(PUNCH_REMOTE, 1)
+    if isRemote(remote) then
+        return remote,
+            { Goal = PUNCH_PRESS,   Mobile = true },
+            { Goal = PUNCH_RELEASE, Mobile = true }
+    end
+
+    return nil
+end
+
+local lastNoRemote = 0
+
+local function notifyNoRemote()
+    local now = os.clock()
+    if now - lastNoRemote < 5 then
+        return
+    end
+    lastNoRemote = now
+    notify("Não achei o remote do soco. Vá em Combo > Detect Punch (M1) e dê um soco.", "x", 5)
+end
+
+-- Hook (só quando você aperta "Detect Punch"): guarda tudo que o jogo manda
+-- pro servidor, e a análise é feita fora do hook. Fora da detecção o hook
+-- não faz nada.
+local function installPunchHook()
+    if Learn.Hooked then
+        return true
+    end
+    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
         return false
     end
-    remote:FireServer({ Goal = PUNCH_PRESS, Mobile = true })
-    task.delay(0.04, function()
-        pcall(function()
-            remote:FireServer({ Goal = PUNCH_RELEASE, Mobile = true })
-        end)
+
+    local ok = pcall(function()
+        local old
+        local function hook(self, ...)
+            -- getnamecallmethod tem que ser a primeira coisa
+            local method = getnamecallmethod()
+            if Learn.Listening and method == "FireServer" and typeof(self) == "Instance"
+                and not (type(checkcaller) == "function" and checkcaller()) then
+                local queue = Learn.Queue
+                if #queue < 300 then
+                    queue[#queue + 1] = { Remote = self, Args = { ... } }
+                end
+            end
+            return old(self, ...)
+        end
+
+        local wrapped = hook
+        if type(newcclosure) == "function" then
+            wrapped = newcclosure(hook)
+        end
+        old = hookmetamethod(game, "__namecall", wrapped)
     end)
+
+    Learn.Hooked = ok
+    return ok
+end
+
+local function isClickGoal(goal)
+    local g = string.lower(goal)
+    return string.find(g, "click", 1, true) ~= nil
+        or string.find(g, "m1", 1, true) ~= nil
+        or string.find(g, "punch", 1, true) ~= nil
+        or string.find(g, "attack", 1, true) ~= nil
+end
+
+-- Botão "Detect Punch (M1)": ouve 8s e aprende o remote do seu soco
+local function detectPunch()
+    if Learn.Listening then
+        notify("Já estou ouvindo. Dê um soco (M1) no jogo!", "info", 2)
+        return
+    end
+    if not installPunchHook() then
+        notify("Seu executor não suporta hookmetamethod, então não dá pra detectar.", "x", 4)
+        return
+    end
+
+    Learn.Queue     = {}
+    Learn.Listening = true
+    notify("Ouvindo por 8s: dê UM soco normal (M1) no jogo agora.", "info", 4)
+
+    task.spawn(function()
+        local seen, seenCount = {}, 0
+        local remote, press, release = nil, nil, nil
+        local deadline = os.clock() + 8
+        local doneAt = nil
+
+        while not Unloaded and os.clock() < deadline do
+            task.wait(0.1)
+
+            local queue = Learn.Queue
+            Learn.Queue = {}
+
+            for _, item in ipairs(queue) do
+                local r, args = item.Remote, item.Args
+                if isRemote(r) then
+                    -- anota no log (sem repetir)
+                    if seenCount < 40 then
+                        local line = table.concat(pathOf(r), ".") .. "  " .. describeArgs(args)
+                        if not seen[line] then
+                            seen[line] = true
+                            seenCount = seenCount + 1
+                        end
+                    end
+
+                    local first = args[1]
+                    local goal = type(first) == "table" and first.Goal or nil
+                    if type(goal) == "string" and isClickGoal(goal) then
+                        local isRelease = string.find(string.lower(goal), "release", 1, true) ~= nil
+                        if isRelease then
+                            if press and not release and r == remote then
+                                release = first
+                            end
+                        elseif not press then
+                            press, remote = first, r
+                            doneAt = os.clock() + 0.6 -- espera um pouco o "soltar"
+                        end
+                    end
+                end
+            end
+
+            if doneAt and os.clock() >= doneAt then
+                break
+            end
+        end
+
+        Learn.Listening = false
+        Learn.Queue     = {}
+
+        if Unloaded then
+            return
+        end
+
+        if press and remote and remote.Parent then
+            local char = LocalPlayer.Character
+            Learned.Name = remote.Name
+            if char and remote:IsDescendantOf(char) then
+                Learned.Path = nil -- fica dentro do personagem: acha de novo a cada respawn
+            else
+                Learned.Path = pathOf(remote)
+            end
+            Learned.Press   = table.clone(press)
+            Learned.Release = release and table.clone(release) or nil
+            saveLearned()
+            notify(
+                string.format("Soco detectado: %s (%s). Já pode usar o Combo!", remote.Name, tostring(press.Goal)),
+                "check",
+                5
+            )
+            return
+        end
+
+        -- não achou: mostra no console o que o jogo mandou
+        if seenCount > 0 then
+            warn("[TSB BU] Não identifiquei o soco. O jogo mandou isto durante a detecção:")
+            for line in pairs(seen) do
+                warn("   " .. line)
+            end
+            notify("Não identifiquei o soco. Veja o console (F9) e me mande o que apareceu.", "x", 6)
+        else
+            notify("Não captei nada. Você deu o soco (M1) durante os 8 segundos?", "x", 5)
+        end
+    end)
+end
+
+-- Um soco (M1), igual ao que o jogo manda quando você clica/toca
+local function comboPunch()
+    local remote, press, release = getPunchTarget()
+    if not remote then
+        return false
+    end
+
+    remote:FireServer(press)
+    if release then
+        task.delay(0.04, function()
+            pcall(function()
+                remote:FireServer(release)
+            end)
+        end)
+    end
     return true
 end
+
+loadLearned()
 
 local function comboJump()
     local hum = getRig()
@@ -1584,7 +1894,7 @@ local function runCombo()
                     return
                 end
                 if not comboPunch() then
-                    notify("Não achei o remote de soco do jogo (o TSB deve ter mudado).", "x", 4)
+                    notifyNoRemote()
                     return
                 end
                 task.wait(Combo.Delay)
@@ -2243,6 +2553,10 @@ local function Cleanup()
         Combo.Label, Combo.Sub, Combo.Scale = nil, nil, nil
     end
 
+    -- para a detecção de soco (o hook, se existir, fica sem fazer nada)
+    Learn.Listening = false
+    Learn.Queue     = {}
+
     env.TSBBU_Unload = nil
 end
 
@@ -2420,6 +2734,41 @@ local okComboTab, errComboTab = pcall(function()
         Callback = function(value)
             Combo.JumpWait = clamp(value, 0, 300) / 1000
             queueSave()
+        end,
+    })
+
+    -- Remote do soco: detectar / testar / apagar
+    local PunchSection = newSection(ComboTab, "Punch Remote", "radar")
+
+    PunchSection:Button({
+        Title = "Detect Punch (M1)",
+        Icon  = "scan",
+        Callback = function()
+            detectPunch()
+        end,
+    })
+
+    PunchSection:Button({
+        Title = "Test Punch",
+        Icon  = "hand",
+        Callback = function()
+            task.spawn(function()
+                local ok, sent = pcall(comboPunch)
+                if ok and sent then
+                    notify("Soco enviado.", "check", 2)
+                else
+                    notifyNoRemote()
+                end
+            end)
+        end,
+    })
+
+    PunchSection:Button({
+        Title = "Reset Detected",
+        Icon  = "rotate-ccw",
+        Callback = function()
+            clearLearned()
+            notify("Remote detectado apagado. Voltei pro padrão.", "check", 3)
         end,
     })
 end)
