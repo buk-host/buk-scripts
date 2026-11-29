@@ -1,16 +1,18 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.15
+    TSB BU  |  by Nobody  |  v4.16
     UI  : WindUI
-    Abas: Lock On | ESP | Misc | Settings
+    Abas: Lock On | Combo | ESP | Misc | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
 
-    v4.15:
-      - Removida a janela de Desempenho (FPS/Ping). Clicar no avatar
-        não abre mais nada
-      - Removido o Auto Combo (pulo + soco depois de 3 socos) e a aba Combo
+    v4.16:
+      - Auto Combo de volta e consertado: o pulo agora sempre sai (se o jogo
+        travar o pulo, o script empurra o personagem pra cima), o soco do
+        pulo usa o remote padrão do TSB se ainda não aprendeu o seu, e tem
+        o modo "Count by Input" caso o hook não pegue seus socos
+      - A janela de Desempenho continua removida
 ]]
 
-local VERSION = "4.15"
+local VERSION = "4.16"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -1413,6 +1415,359 @@ end)
 buildLockButton()
 
 --------------------------------------------------------------------
+-- Auto Combo (automático, sem botão)
+--------------------------------------------------------------------
+-- * Fica de olho nos SEUS socos (M1). Quando você dá N socos seguidos
+--   (padrão: 3), o script pula e dá mais um soco junto com o pulo.
+-- * Os socos são vistos pelo que o próprio jogo manda pro servidor (o
+--   remote do soco). Ele aprende sozinho qual é o remote e os argumentos.
+-- * Se o jogo bloquear o pulo normal, o script empurra o personagem pra
+--   cima na mão (velocidade), então o pulo sempre sai.
+-- * Se o hook não funcionar no seu executor, liga o modo "Count by Input"
+--   (conta os toques/cliques em vez de ler o remote).
+local Combo = {
+    Punches  = 3,     -- socos seus antes do pulo
+    Delay    = 0.35,  -- segundos entre o último soco e o pulo
+    JumpWait = 0,     -- segundos entre o pulo e o soco do pulo (0 = juntos)
+}
+
+local Auto = {
+    Enabled     = true,
+    Debug       = false,
+    UseInput    = false, -- conta socos pelo toque/clique (plano B, sem hook)
+    Window      = 0.8,
+    Count       = 0,
+    Last        = 0,
+    Pending     = false,
+    IgnoreFrom  = 0,
+    IgnoreUntil = 0,
+    Hooked      = false,
+    Queue       = {},
+    Seen        = {},
+}
+
+local Learned = { Name = nil, Path = nil, Press = nil, Release = nil }
+
+local function isRemote(obj)
+    return typeof(obj) == "Instance" and obj:IsA("BaseRemoteEvent")
+end
+
+local function pathOf(inst)
+    local names, cur = {}, inst
+    while cur and cur ~= game do
+        table.insert(names, 1, cur.Name)
+        cur = cur.Parent
+    end
+    return names
+end
+
+local function isClickGoal(g)
+    return string.find(g, "click", 1, true) ~= nil
+        or string.find(g, "m1", 1, true) ~= nil
+        or string.find(g, "punch", 1, true) ~= nil
+        or string.find(g, "attack", 1, true) ~= nil
+end
+
+local function learnFrom(remote, press)
+    local char = LocalPlayer.Character
+    local goal = rawget(press, "Goal")
+    local changed = Learned.Name ~= remote.Name
+        or Learned.Press == nil
+        or rawget(Learned.Press, "Goal") ~= goal
+
+    Learned.Name = remote.Name
+    if char and remote:IsDescendantOf(char) then
+        Learned.Path = nil
+    else
+        Learned.Path = pathOf(remote)
+    end
+    Learned.Press = table.clone(press)
+
+    if changed then
+        Learned.Release = nil
+        notify(string.format("Soco detectado: %s (%s). Auto Combo pronto!", remote.Name, tostring(goal)), "check", 3)
+    end
+end
+
+local function resolveLearned()
+    if not Learned.Name then
+        return nil
+    end
+
+    local found
+    if type(Learned.Path) == "table" then
+        found = game
+        for _, name in ipairs(Learned.Path) do
+            found = found and found:FindFirstChild(name)
+        end
+    else
+        local char = LocalPlayer.Character
+        found = char and char:FindFirstChild(Learned.Name, true)
+    end
+
+    if found and found ~= game and isRemote(found) then
+        return found
+    end
+    return nil
+end
+
+-- Um soco (M1). Se ainda não aprendeu o seu, tenta o padrão do TSB
+-- (Communicate no personagem, Goal = LeftClick).
+local function comboPunch()
+    local remote = resolveLearned()
+    local press, release = Learned.Press, Learned.Release
+
+    if not remote or not press then
+        local char = LocalPlayer.Character
+        local guess = char and char:FindFirstChild("Communicate", true)
+        if guess and isRemote(guess) then
+            remote  = guess
+            press   = { Goal = "LeftClick", Mobile = isMobile }
+            release = { Goal = "LeftClickRelease", Mobile = isMobile }
+        end
+    end
+    if not remote or not press then
+        return false
+    end
+
+    local now = os.clock()
+    Auto.IgnoreFrom, Auto.IgnoreUntil = now, now + 0.25
+
+    remote:FireServer(table.clone(press))
+
+    if release then
+        task.delay(0.04, function()
+            pcall(function()
+                remote:FireServer(table.clone(release))
+            end)
+        end)
+    end
+    return true
+end
+
+-- Pulo: usa o pulo normal e, se o jogo travar, empurra pra cima na mão
+local function comboJump()
+    local hum, root = getRig()
+    if not hum or not root or hum.Health <= 0 then
+        return
+    end
+
+    hum.Jump = true
+    local onGround = hum.FloorMaterial ~= Enum.Material.Air
+    if not onGround then
+        return -- no ar não força (viraria pulo infinito)
+    end
+
+    pcall(function()
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+    end)
+
+    local power = 50
+    pcall(function()
+        if hum.UseJumpPower then
+            power = hum.JumpPower
+        else
+            power = math.sqrt(2 * Workspace.Gravity * hum.JumpHeight)
+        end
+    end)
+    if power < 30 then
+        power = 50
+    end
+
+    RunService.Heartbeat:Wait()
+    local r = select(2, getRig())
+    if r and r.AssemblyLinearVelocity.Y < power * 0.5 then
+        local v = r.AssemblyLinearVelocity
+        r.AssemblyLinearVelocity = Vector3.new(v.X, power, v.Z)
+    end
+end
+
+local function scheduleJumpPunch()
+    if Auto.Pending then
+        return
+    end
+    Auto.Pending = true
+    local char = LocalPlayer.Character
+
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local function ready()
+                local hum = getRig()
+                return not Unloaded
+                    and Auto.Enabled
+                    and LocalPlayer.Character == char
+                    and hum ~= nil
+                    and hum.Health > 0
+            end
+
+            if Combo.Delay > 0 then
+                task.wait(Combo.Delay)
+            end
+            if not ready() then
+                return
+            end
+
+            comboJump()
+            if Combo.JumpWait > 0 then
+                task.wait(Combo.JumpWait)
+                if not ready() then
+                    return
+                end
+            end
+            if not comboPunch() then
+                warnOnce("Auto Combo", "não achei o remote do soco (dê um M1 normal uma vez, ou ligue Log Remotes)")
+            end
+        end)
+        Auto.Pending = false
+        if not ok then
+            warnOnce("Auto Combo", err)
+        end
+    end)
+end
+
+local function registerPunch(time)
+    if time - Auto.Last > Auto.Window then
+        Auto.Count = 0
+    end
+    Auto.Last  = time
+    Auto.Count = Auto.Count + 1
+
+    if Auto.Count >= Combo.Punches then
+        Auto.Count = 0
+        scheduleJumpPunch()
+    end
+end
+
+local function handleAutoEvent(item)
+    local remote, args, time = item.Remote, item.Args, item.Time
+    if not isRemote(remote) then
+        return
+    end
+
+    local first = args[1]
+    local goal = nil
+    if type(first) == "table" then
+        local g = rawget(first, "Goal")
+        if type(g) == "string" then
+            goal = g
+        end
+    end
+
+    if Auto.Debug then
+        local line = table.concat(pathOf(remote), ".") .. "  " .. (goal and ("Goal=" .. goal) or tostring(first))
+        if not Auto.Seen[line] then
+            Auto.Seen[line] = true
+            warn("[TSB BU] FireServer: " .. line)
+        end
+    end
+
+    if not goal then
+        return
+    end
+    if time >= Auto.IgnoreFrom and time <= Auto.IgnoreUntil then
+        return
+    end
+
+    local g = string.lower(goal)
+    if not isClickGoal(g) then
+        return
+    end
+
+    if string.find(g, "release", 1, true) then
+        if Learned.Name == remote.Name and not Learned.Release then
+            Learned.Release = table.clone(first)
+        end
+        return
+    end
+
+    learnFrom(remote, first)
+    if not Auto.UseInput then
+        registerPunch(time)
+    end
+end
+
+local function installPunchHook()
+    if Auto.Hooked then
+        return true
+    end
+    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+        return false
+    end
+
+    local ok = pcall(function()
+        local old
+        local function hook(self, ...)
+            local method = getnamecallmethod()
+            if Auto.Enabled and method == "FireServer" and typeof(self) == "Instance"
+                and not (type(checkcaller) == "function" and checkcaller()) then
+                local first = ...
+                local goal = nil
+                if type(first) == "table" then
+                    goal = rawget(first, "Goal")
+                end
+                if Auto.Debug or type(goal) == "string" then
+                    local queue = Auto.Queue
+                    if #queue < 60 then
+                        queue[#queue + 1] = { Remote = self, Args = { ... }, Time = os.clock() }
+                    end
+                end
+            end
+            return old(self, ...)
+        end
+
+        local wrapped = hook
+        if type(newcclosure) == "function" then
+            wrapped = newcclosure(hook)
+        end
+        old = hookmetamethod(game, "__namecall", wrapped)
+    end)
+
+    Auto.Hooked = ok
+    return ok
+end
+
+local function setAuto(state)
+    state = state and true or false
+    Auto.Enabled = state
+    Auto.Count, Auto.Last = 0, 0
+    Auto.Queue = {}
+    if state and not installPunchHook() then
+        -- sem hook: usa o plano B (conta toque/clique)
+        Auto.UseInput = true
+        notify("Sem hookmetamethod: Auto Combo usando o modo Count by Input.", "info", 5)
+    end
+end
+
+-- Plano B: conta o clique/toque como soco (só quando UseInput está ligado)
+connect(UserInputService.InputBegan, function(input, processed)
+    if not Auto.Enabled or not Auto.UseInput or Unloaded then
+        return
+    end
+    local t = input.UserInputType
+    if t == Enum.UserInputType.MouseButton1
+        or (t == Enum.UserInputType.Touch and processed) then
+        registerPunch(os.clock())
+    end
+end)
+
+loop(RunService.Heartbeat, "Auto Combo", function()
+    local queue = Auto.Queue
+    if #queue == 0 then
+        return
+    end
+    Auto.Queue = {}
+
+    for _, item in ipairs(queue) do
+        local ok, err = pcall(handleAutoEvent, item)
+        if not ok then
+            warnOnce("Auto Combo (evento)", err)
+        end
+    end
+end)
+
+setAuto(true)
+
+--------------------------------------------------------------------
 -- Anti-Fling
 --------------------------------------------------------------------
 -- * Camada 1: desliga a colisão (só no seu cliente) das peças dos
@@ -1534,6 +1889,9 @@ local function Cleanup()
     pcall(clearESP)
     pcall(clearHighlight)
     pcall(setAntiFling, false)
+
+    Auto.Enabled = false
+    Auto.Queue   = {}
 
     Lock.Target = nil
     pcall(function()
@@ -1664,6 +2022,98 @@ ButtonSection:Slider({
         queueSave()
     end,
 })
+
+-- Aba: Combo -------------------------------------------------------
+local okComboTab, errComboTab = pcall(function()
+    local ComboTab = Window:Tab({
+        Title = "Combo",
+        Icon  = "swords",
+    })
+
+    local AutoSection = newSection(ComboTab, "Auto Combo", "zap")
+
+    AutoSection:Toggle({
+        Title = "Auto Combo",
+        Flag  = "Combo_Auto",
+        Value = true,
+        Callback = function(state)
+            setAuto(state)
+            queueSave()
+        end,
+    })
+
+    AutoSection:Toggle({
+        Title = "Count by Input (se não pular)",
+        Flag  = "Combo_UseInput",
+        Value = false,
+        Callback = function(state)
+            Auto.UseInput = state and true or false
+            Auto.Count = 0
+            queueSave()
+        end,
+    })
+
+    local ComboTimingSection = newSection(ComboTab, "Timing", "timer")
+
+    ComboTimingSection:Slider({
+        Title = "Punches Before Jump",
+        Flag  = "Combo_Punches",
+        Step  = 1,
+        Value = { Min = 1, Max = 4, Default = 3 },
+        Callback = function(value)
+            Combo.Punches = clamp(floor(value + 0.5), 1, 4)
+            queueSave()
+        end,
+    })
+
+    ComboTimingSection:Slider({
+        Title = "Delay Before Jump (ms)",
+        Flag  = "Combo_Delay",
+        Step  = 10,
+        Value = { Min = 0, Max = 600, Default = 350 },
+        Callback = function(value)
+            Combo.Delay = clamp(value, 0, 600) / 1000
+            queueSave()
+        end,
+    })
+
+    ComboTimingSection:Slider({
+        Title = "Jump Punch Delay (ms)",
+        Flag  = "Combo_JumpWait",
+        Step  = 10,
+        Value = { Min = 0, Max = 300, Default = 0 },
+        Callback = function(value)
+            Combo.JumpWait = clamp(value, 0, 300) / 1000
+            queueSave()
+        end,
+    })
+
+    ComboTimingSection:Slider({
+        Title = "Punch Window (ms)",
+        Flag  = "Combo_Window",
+        Step  = 50,
+        Value = { Min = 400, Max = 1500, Default = 800 },
+        Callback = function(value)
+            Auto.Window = clamp(value, 400, 1500) / 1000
+            queueSave()
+        end,
+    })
+
+    local DebugSection = newSection(ComboTab, "Debug", "bug")
+
+    DebugSection:Toggle({
+        Title = "Log Remotes (F9)",
+        Flag  = "Combo_Debug",
+        Value = false,
+        Callback = function(state)
+            Auto.Debug = state and true or false
+            queueSave()
+        end,
+    })
+end)
+if not okComboTab then
+    warnOnce("Combo (aba)", errComboTab)
+end
 
 -- Aba 2: ESP -------------------------------------------------------
 local ESPTab = Window:Tab({
