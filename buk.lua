@@ -1,8 +1,15 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.6
+    TSB BU  |  by Nobody  |  v4.7
     UI  : WindUI
     Abas: Lock On | ESP | Player | Settings
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
+
+    v4.7:
+      - Punch Jump corrigido: o mesmo toque do M1 zerava a contagem logo
+        depois de contar (por isso nunca chegava no 3). Também: se o botão
+        M1 não estiver calibrado, qualquer botão do jogo conta como soco;
+        o chão é checado também por raycast; o pulo tenta até 3 vezes
+      - Novo "Show Punch Count": mostra "Soco 1/3" e "PULO!" na tela
 
     v4.6:
       - Punch Jump refeito do zero (aba Player): 3 socos M1 seguidos = o
@@ -28,7 +35,7 @@
       - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.6"
+local VERSION = "4.7"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -972,12 +979,12 @@ local PUNCH_BTN_LEGACY = "Buk/PunchButton.txt" -- versões antigas
 
 local Punch = {
     Needed      = 3,     -- socos até pular
+    Debug       = false, -- mostra "Soco 1/3" e "PULO!" na tela
     Window      = 0.7,   -- segundos máximos entre um soco e o outro
     Count       = 0,
     LastHit     = 0,
     LastJump    = 0,
     LastGround  = 0,
-    LastTouch   = nil,   -- último toque que caiu no botão M1
     ButtonPath  = nil,   -- caminho do botão M1 no PlayerGui (celular)
     ButtonObj   = nil,
     ButtonConn  = nil,
@@ -1115,11 +1122,22 @@ local function guiHitsAt(position)
     return hits
 end
 
--- O toque caiu em outro botão de ação do jogo (skill, dash, bloqueio)?
-local function touchedOtherAction(position)
+-- O toque caiu num botão do jogo (soco, skill, dash...)? Se o botão M1 já
+-- foi calibrado (m1Obj), tocar nele NÃO conta como "outro botão".
+local function touchedGameButton(position, m1Obj)
     local cam    = Workspace.CurrentCamera
     local screen = cam and cam.ViewportSize or Vector2.new(1280, 720)
-    for _, obj in ipairs(guiHitsAt(position)) do
+    local hits   = guiHitsAt(position)
+
+    if m1Obj then
+        for _, obj in ipairs(hits) do
+            if obj == m1Obj or obj:IsDescendantOf(m1Obj) then
+                return false
+            end
+        end
+    end
+
+    for _, obj in ipairs(hits) do
         if not isIgnoredGui(obj) then
             local size = obj.AbsoluteSize
             local small = size.X < screen.X * 0.4 and size.Y < screen.Y * 0.4
@@ -1164,22 +1182,37 @@ local function jumpSpeed(hum)
     return speed
 end
 
+-- No chão? Confere o Humanoid e também um raio para baixo (o jogo às vezes
+-- deixa o FloorMaterial como "Air" mesmo com você em pé)
+local groundParams = RaycastParams.new()
+groundParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function isGrounded(hum, root)
+    if hum.FloorMaterial ~= Enum.Material.Air then
+        return true
+    end
+    groundParams.FilterDescendantsInstances = { LocalPlayer.Character }
+    local hit = Workspace:Raycast(root.Position, Vector3.new(0, -6, 0), groundParams)
+    return hit ~= nil
+end
+
+-- Devolve true se pulou, ou false + o motivo
 local function punchJump()
     local hum, root = getRig()
     if not hum or not root or hum.Health <= 0 then
-        return
+        return false, "sem personagem"
     end
 
     local now = os.clock()
     if now - Punch.LastJump < 0.3 then
-        return
+        return false, "pulo recente"
     end
-    if hum.Sit or hum.PlatformStand or hum:GetState() == Enum.HumanoidStateType.Dead then
-        return
+    if hum.Sit or hum:GetState() == Enum.HumanoidStateType.Dead then
+        return false, "sentado/morto"
     end
-    -- só pula se estava no chão agora há pouco (não vira pulo duplo no ar)
-    if now - Punch.LastGround > 0.15 then
-        return
+    -- só pula no chão (com 0.15s de tolerância); no ar não vira pulo duplo
+    if now - Punch.LastGround > 0.15 and not isGrounded(hum, root) then
+        return false, "no ar"
     end
 
     Punch.LastJump = now
@@ -1192,25 +1225,29 @@ local function punchJump()
         hum:ChangeState(Enum.HumanoidStateType.Jumping)
     end)
 
-    -- 2) conferência: se em 0.06s você não subiu (o jogo bloqueou o pulo
-    --    durante o soco), dá a subida direto na velocidade do personagem
-    task.delay(0.06, function()
-        if Unloaded then
-            return
+    -- 2) conferência (até 3 vezes): se você não subiu, o jogo bloqueou o
+    --    pulo durante o soco, então a subida é dada direto no personagem
+    task.spawn(function()
+        for _ = 1, 3 do
+            task.wait(0.05)
+            if Unloaded then
+                return
+            end
+            local h, r = getRig()
+            if h ~= hum or not r or hum.Health <= 0 then
+                return
+            end
+            local v = r.AssemblyLinearVelocity
+            if v.Y >= speed * 0.4 then
+                return -- subiu: deu certo
+            end
+            pcall(function()
+                r.AssemblyLinearVelocity = Vector3.new(v.X, speed, v.Z)
+                hum:ChangeState(Enum.HumanoidStateType.Freefall)
+            end)
         end
-        local h, r = getRig()
-        if h ~= hum or not r or hum.Health <= 0 then
-            return
-        end
-        local v = r.AssemblyLinearVelocity
-        if v.Y >= speed * 0.4 then
-            return -- o pulo normal funcionou
-        end
-        pcall(function()
-            r.AssemblyLinearVelocity = Vector3.new(v.X, speed, v.Z)
-            hum:ChangeState(Enum.HumanoidStateType.Freefall)
-        end)
     end)
+    return true
 end
 
 local function registerPunch()
@@ -1226,7 +1263,16 @@ local function registerPunch()
 
     if Punch.Count >= Punch.Needed then
         Punch.Count = 0
-        punchJump()
+        local ok, reason = punchJump()
+        if Punch.Debug then
+            if ok then
+                notify("PULO!", "check", 1)
+            else
+                notify("Pulo bloqueado: " .. tostring(reason), "x", 2)
+            end
+        end
+    elseif Punch.Debug then
+        notify(string.format("Soco %d/%d", Punch.Count, Punch.Needed), "info", 1)
     end
 end
 
@@ -1244,7 +1290,6 @@ end
 local function onButtonInput(input)
     local kind = input.UserInputType
     if kind == Enum.UserInputType.Touch or kind == Enum.UserInputType.MouseButton1 then
-        Punch.LastTouch = input
         registerPunch()
     end
 end
@@ -1400,13 +1445,22 @@ connect(UserInputService.InputBegan, function(input, processed)
                 Punch.Count = 0
             end
         elseif kind == Enum.UserInputType.Touch then
-            -- toque que NÃO caiu no botão M1 mas caiu em outro botão do jogo
             local position = input.Position
-            task.defer(function()
-                if Punch.LastTouch ~= input and touchedOtherAction(position) then
-                    Punch.Count = 0
-                end
-            end)
+            if Punch.ButtonObj then
+                -- botão M1 calibrado: ele mesmo conta os socos. Um toque em
+                -- OUTRO botão do jogo (skill, dash...) zera a contagem.
+                task.defer(function()
+                    if os.clock() - Punch.LastHit < 0.15 then
+                        return -- esse toque foi o próprio soco
+                    end
+                    if touchedGameButton(position, Punch.ButtonObj) then
+                        Punch.Count = 0
+                    end
+                end)
+            elseif touchedGameButton(position, nil) then
+                -- sem calibrar: qualquer botão do jogo conta como soco
+                registerPunch()
+            end
         end
     end)
     if not ok then
@@ -2310,6 +2364,17 @@ PunchSection:Slider({
     end,
 })
 
+PunchSection:Toggle({
+    Title = "Show Punch Count",
+    Desc  = "Mostra na tela \"Soco 1/3\" e \"PULO!\" (e o motivo se o pulo não acontecer). Bom pra testar",
+    Flag  = "Player_PunchDebug",
+    Value = false,
+    Callback = function(state)
+        Punch.Debug = state
+        queueSave()
+    end,
+})
+
 PunchSection:Button({
     Title = "Set M1 Button (Mobile)",
     Desc  = "No celular: aperte, feche o menu e toque no botão de soco do jogo (só uma vez)",
@@ -2322,7 +2387,7 @@ PunchSection:Button({
 -- Aviso: no celular o Punch Jump só conta socos depois de calibrar o botão M1
 if UserInputService.TouchEnabled and not Punch.ButtonPath then
     task.delay(2, function()
-        notify("Punch Jump: no celular, aperte Set M1 Button (aba Player) uma vez.", "info", 6)
+        notify("Punch Jump: pra ficar certinho no celular, aperte Set M1 Button (aba Player) uma vez.", "info", 6)
     end)
 end
 
