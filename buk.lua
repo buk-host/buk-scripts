@@ -1,41 +1,12 @@
 --[[
-    TSB BU  |  by Nobody  |  v4.7
+    MVS Duels  |  v5.3
+    Feito pra: Assassinos vs. Xerifes DUELS (Murderers VS Sheriffs DUELS)
     UI  : WindUI
-    Abas: Lock On | ESP | Player | Settings
+    Abas: Aimbot (Aimbot + Bala Mágica + Settings) | ESP
     Menu: RightShift (pode ser trocado em Settings > Menu Key)
-
-    v4.7:
-      - Punch Jump corrigido: o mesmo toque do M1 zerava a contagem logo
-        depois de contar (por isso nunca chegava no 3). Também: se o botão
-        M1 não estiver calibrado, qualquer botão do jogo conta como soco;
-        o chão é checado também por raycast; o pulo tenta até 3 vezes
-      - Novo "Show Punch Count": mostra "Soco 1/3" e "PULO!" na tela
-
-    v4.6:
-      - Punch Jump refeito do zero (aba Player): 3 socos M1 seguidos = o
-        personagem pula uma vez. No celular, "Set M1 Button" ensina qual é
-        o botão de soco e o script passa a escutar o botão direto
-
-    v4.5:
-      - WalkSpeed de volta (aba Player): toggle + slider de velocidade
-
-    v4.4:
-      - Lock On sem delay: Smoothness removido (a câmera trava seco no alvo)
-        e o lock roda por último no frame, depois de qualquer câmera do jogo
-
-    v4.3:
-      - Esp Highlight: slider "Highlight Transparency" (0 = bem cheio,
-        100 = só o contorno)
-
-    v4.2:
-      - ESP: "Esp Chams" virou "Esp Highlight"; novo "Esp Distance"
-        (a distância agora é separada do nome); Max Distance e Esp Color
-        (padrão: branco)
-      - Esp Name mostra só o apelido do jogador; sem apelido, mostra o user
-      - Lock On: Smoothness de volta
 ]]
 
-local VERSION = "4.7"
+local VERSION = "5.3"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -61,7 +32,6 @@ local RunService       = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace        = game:GetService("Workspace")
 local TweenService     = game:GetService("TweenService")
-local GuiService       = game:GetService("GuiService")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -93,10 +63,10 @@ end
 
 local WindUI = loadWindUI()
 if not WindUI then
-    warn("[TSB BU] Não foi possível carregar a WindUI.")
+    warn("[MVS Duels] Não foi possível carregar a WindUI.")
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title    = "TSB BU",
+            Title    = "MVS Duels",
             Text     = "Falha ao carregar a interface. Verifique sua internet e execute de novo.",
             Duration = 6,
         })
@@ -135,7 +105,7 @@ WindUI.TransparencyValue = 0.2 -- 0 = opaco | 1 = invisível
 local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 
 local Window = WindUI:CreateWindow({
-    Title         = "TSB BU",
+    Title         = "MVS Duels",
     Author        = "by Nobody",
     Icon          = "box",
     Folder        = "TSB_BU", -- pasta usada para salvar as configurações
@@ -146,7 +116,7 @@ local Window = WindUI:CreateWindow({
     HideSearchBar = true,
     ToggleKey     = Enum.KeyCode.RightShift,
     OpenButton    = {
-        Title     = "TSB BU",
+        Title     = "MVS Duels",
         Enabled   = true,
         Draggable = true,
         Color     = ColorSequence.new(
@@ -161,13 +131,13 @@ local Window = WindUI:CreateWindow({
 })
 
 if not Window then
-    warn("[TSB BU] Já existe uma janela WindUI aberta.")
+    warn("[MVS Duels] Já existe uma janela WindUI aberta.")
     return
 end
 
 pcall(function()
     Window:Tag({
-        Title  = "v" .. VERSION,
+        Title  = "v" .. VERSION .. " FPS",
         Color  = Color3.fromHex("#0091ff"),
         Border = true,
     })
@@ -185,7 +155,7 @@ local Warned      = {}
 local function notify(content, icon, duration)
     pcall(function()
         WindUI:Notify({
-            Title    = "TSB BU",
+            Title    = "MVS Duels",
             Content  = content,
             Icon     = icon or "info",
             Duration = duration or 3,
@@ -196,7 +166,7 @@ end
 local function warnOnce(tag, err)
     if not Warned[tag] then
         Warned[tag] = true
-        warn("[TSB BU] " .. tag .. ": " .. tostring(err))
+        warn("[MVS Duels] " .. tag .. ": " .. tostring(err))
     end
 end
 
@@ -274,6 +244,132 @@ local function applyMenuKey(value)
     end
 end
 
+-- Dropdown da WindUI pode devolver texto ou tabela: pega sempre o texto
+local function optionName(option)
+    if type(option) == "table" then
+        return option.Title or option.Name or option[1]
+    end
+    return option
+end
+
+--------------------------------------------------------------------
+-- Lock On (FPS)
+--------------------------------------------------------------------
+-- * Um botão "LOCK ON" fica na tela (dá pra arrastar). No PC dá pra usar
+--   também uma tecla (Lock Key).
+-- * Ligado, a câmera mira sozinha no inimigo mais perto da sua mira
+--   (centro da tela), dentro do círculo FOV.
+-- * Só trava em INIMIGOS (Team Check). Não trava em quem está atrás de
+--   parede (Wall Check) nem em quem está com escudo de spawn.
+-- * Matou o alvo: com Auto Switch ele já pega o próximo inimigo.
+-- * Nenhum clique ou tecla virtual é enviado.
+local Lock = {
+    Enabled      = false,                  -- botão/tecla ligado
+    Always       = false,                  -- Aimbot da aba Aimbot (sem apertar o botão)
+    Target       = nil,                    -- jogador travado agora
+    LastSeen     = 0,                      -- última vez que o alvo estava visível
+    LastPick     = 0,                      -- última busca de alvo
+    Select       = "Closest To Crosshair", -- Closest To Crosshair | Nearest
+    Part         = "Head",                 -- Head | Body
+    TeamCheck    = true,
+    WallCheck    = true,
+    IgnoreShield = true,
+    AutoSwitch   = true,
+    MaxDist      = 300,
+    FOV          = 220,                    -- raio do círculo (px)
+    ShowFOV      = true,
+    Smooth       = 0,                      -- 0..95 (0 = trava seco, sem delay)
+    Predict      = 0,                      -- segundos de antecipação (0 = desligado)
+    Key          = "None",                 -- tecla do PC
+    PosLocked    = false,                  -- trava de posição do botão
+    BtnSize      = 80,
+    ShowDot      = true,                   -- ponto em cima do alvo
+    DotSize      = 4,
+    Gui          = nil,
+    Button       = nil,
+    Stroke       = nil,
+    Dot          = nil,
+    Fov          = nil,
+    MagicFov     = nil,
+    Label        = nil,
+    Scale        = nil,
+    Parts        = {},
+    PosX         = 0,
+    PosY         = 0,
+}
+
+-- Aimbot ligado (botão/tecla ou Aimbot sempre ligado)
+local function lockActive()
+    return Lock.Enabled or Lock.Always
+end
+
+-- Bala Mágica (Magic Bullet): configurações
+local Magic = {
+    Enabled   = false,
+    Walls     = false,  -- Through Walls: o tiro atravessa parede e acerta o alvo
+    Part      = "Head", -- Head | Body
+    HitChance = 100,    -- 1..100 (%)
+    FOV       = 300,    -- raio do círculo da Bala Mágica (px)
+    ShowFOV   = true,
+}
+
+-- Estado do hook (fica no env: o hook não empilha se o script rodar de novo).
+-- O hook só olha estes campos; a lógica fica em MH.Handler (trocada a cada execução)
+local MH = env.TSBBU_Magic
+if not MH then
+    MH = { Installed = false }
+    env.TSBBU_Magic = MH
+end
+MH.On, MH.Part, MH.Char, MH.Plr, MH.Roll, MH.Handler = false, nil, nil, nil, true, nil
+MH.Log      = false -- Remote Log (debug)
+MH.LogQueue = {}
+MH.LogSeen  = setmetatable({}, { __mode = "k" })
+
+local LOCK_POS_FILE   = "TSB_BU/LockButton.txt"
+local LOCK_POS_LEGACY = "Buk/LockButton.txt" -- versões antigas
+local LOCK_STEP_NAME  = "TSBBU_LockOn"
+
+local LOCK_KEY_HOLD = "Right Mouse (Hold)"
+
+local RayParams = RaycastParams.new()
+RayParams.FilterType  = Enum.RaycastFilterType.Exclude
+RayParams.IgnoreWater = true
+
+-- Esse jogador é inimigo? (nunca é o seu time quando o Team Check está ligado)
+local function isEnemy(plr, teamCheck)
+    if plr == LocalPlayer then
+        return false
+    end
+    if teamCheck == nil then
+        teamCheck = Lock.TeamCheck
+    end
+    if not teamCheck then
+        return true
+    end
+
+    -- 1) Times do Roblox (Team)
+    local mine, theirs = LocalPlayer.Team, plr.Team
+    if mine ~= nil or theirs ~= nil then
+        return mine ~= theirs
+    end
+
+    -- 2) Jogos que guardam o time num atributo (no jogador ou no personagem)
+    local a, b = LocalPlayer:GetAttribute("Team"), plr:GetAttribute("Team")
+    if a ~= nil and b ~= nil then
+        return a ~= b
+    end
+    local myChar, theirChar = LocalPlayer.Character, plr.Character
+    if myChar and theirChar then
+        a, b = myChar:GetAttribute("Team"), theirChar:GetAttribute("Team")
+        if a ~= nil and b ~= nil then
+            return a ~= b
+        end
+    end
+
+    -- 3) Jogo sem times: todo mundo é inimigo
+    return true
+end
+
 --------------------------------------------------------------------
 -- ESP (Name / Distance / Health / Box usam a Drawing API; Highlight usa o do Roblox)
 --------------------------------------------------------------------
@@ -282,9 +378,9 @@ local ESP = {
     Health       = false,
     Box          = false,
     Highlight    = false,
-    TeamCheck    = false,
+    TeamCheck    = true,
     Distance     = false,
-    MaxDistance  = 5000,
+    MaxDistance  = 400,
     Color        = Color3.fromRGB(255, 255, 255),
     HLAlpha      = 0.65, -- transparência do preenchimento do Highlight
     Objects      = {},
@@ -497,7 +593,7 @@ local function updateObject(plr, obj, camera, origin, viewport)
         return
     end
 
-    if ESP.TeamCheck and plr.Team ~= nil and plr.Team == LocalPlayer.Team then
+    if not isEnemy(plr, ESP.TeamCheck) then
         hideObject(obj)
         return
     end
@@ -765,7 +861,7 @@ local function updateHighlight()
 
             local show = hum ~= nil and root ~= nil and hum.Health > 0
                 and (origin - root.Position).Magnitude <= ESP.MaxDistance
-            if show and ESP.TeamCheck and plr.Team ~= nil and plr.Team == LocalPlayer.Team then
+            if show and not isEnemy(plr, ESP.TeamCheck) then
                 show = false
             end
 
@@ -831,688 +927,9 @@ local function setESP(key, state)
     end
 end
 
---------------------------------------------------------------------
--- Estado
---------------------------------------------------------------------
-local State = {
-    WalkSpeedOn = false,
-    WalkSpeed   = 32,
-    PunchJump   = true,
-}
-
---------------------------------------------------------------------
--- Player: WalkSpeed
---------------------------------------------------------------------
--- O valor é aplicado todo frame E na hora em que o jogo tenta mudar.
--- A velocidade original do jogo fica guardada e volta quando você
--- desliga a opção.
-local Orig = {
-    Hum   = nil,
-    Speed = 16,
-    Conns = {},
-}
-
--- Hook compartilhado (fica no env para não empilhar hooks se rodar de novo).
--- Bloqueia o JOGO de mudar o WalkSpeed do seu Humanoid enquanto a opção
--- está ligada. Nossas próprias escritas passam normalmente.
-local Hook = env.TSBBU_Hook
-if not Hook then
-    Hook = { Installed = false, On = false, Hum = nil, Self = false, Seen = nil }
-    env.TSBBU_Hook = Hook
-end
-Hook.On, Hook.Hum, Hook.Self, Hook.Seen = false, nil, false, nil
-
-local function installHook()
-    if Hook.Installed or type(hookmetamethod) ~= "function" then
-        return
-    end
-    local wrap  = type(newcclosure) == "function" and newcclosure or function(f) return f end
-    local isOwn = type(checkcaller) == "function" and checkcaller or function() return false end
-
-    local ok = pcall(function()
-        local old
-        old = hookmetamethod(game, "__newindex", wrap(function(self, key, value)
-            if key == "WalkSpeed" and Hook.On and not Hook.Self
-                and self == Hook.Hum and not isOwn() then
-                Hook.Seen = value -- guarda o que o jogo quis colocar
-                return
-            end
-            return old(self, key, value)
-        end))
-    end)
-    if ok then
-        Hook.Installed = true
-    else
-        warnOnce("WalkSpeed", "hookmetamethod indisponível, usando só o reaplicar")
-    end
-end
-
-local function writeSpeed(hum, value)
-    Hook.Self = true
-    pcall(function()
-        hum.WalkSpeed = value
-    end)
-    Hook.Self = false
-end
-
-local function disconnectOrig()
-    for _, conn in ipairs(Orig.Conns) do
-        pcall(function()
-            conn:Disconnect()
-        end)
-    end
-    Orig.Conns = {}
-end
-
-local function captureOriginals(hum)
-    disconnectOrig()
-
-    Orig.Hum   = hum
-    Orig.Speed = hum.WalkSpeed
-
-    -- Se o jogo mudar o valor: guarda como novo "original" e reaplica o nosso
-    Orig.Conns[1] = hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
-        local v = hum.WalkSpeed
-        if State.WalkSpeedOn then
-            if v ~= State.WalkSpeed then
-                Orig.Speed = v
-                writeSpeed(hum, State.WalkSpeed)
-            end
-        else
-            Orig.Speed = v
-        end
-    end)
-
-end
-
-local function applyMovement()
-    local hum = getRig()
-    if not hum then
-        return
-    end
-    if Orig.Hum ~= hum then
-        captureOriginals(hum)
-    end
-
-    Hook.Hum = hum
-    Hook.On  = State.WalkSpeedOn
-
-    if State.WalkSpeedOn and hum.WalkSpeed ~= State.WalkSpeed then
-        writeSpeed(hum, State.WalkSpeed)
-    end
-end
-
-local function restoreSpeed()
-    local hum = Orig.Hum
-    if not hum or not hum.Parent then
-        return
-    end
-    -- o último valor que o jogo tentou colocar vira o "normal"
-    if Hook.Seen ~= nil then
-        Orig.Speed = Hook.Seen
-        Hook.Seen  = nil
-    end
-    writeSpeed(hum, Orig.Speed)
-end
-
-local function setWalkSpeed(state)
-    State.WalkSpeedOn = state
-    if state then
-        installHook()
-        applyMovement()
-    else
-        Hook.On = false
-        restoreSpeed()
-    end
-end
-
-loop(RunService.Heartbeat, "Movement", applyMovement)
-
--- Antes da física: é aqui que a velocidade precisa estar certa
-loop(RunService.Stepped, "WalkSpeed", applyMovement)
-
---------------------------------------------------------------------
--- Punch Jump (refeito do zero): 3 socos M1 seguidos = pula uma vez
---------------------------------------------------------------------
-local PUNCH_BTN_FILE   = "TSB_BU/PunchButton.txt"
-local PUNCH_BTN_LEGACY = "Buk/PunchButton.txt" -- versões antigas
-
-local Punch = {
-    Needed      = 3,     -- socos até pular
-    Debug       = false, -- mostra "Soco 1/3" e "PULO!" na tela
-    Window      = 0.7,   -- segundos máximos entre um soco e o outro
-    Count       = 0,
-    LastHit     = 0,
-    LastJump    = 0,
-    LastGround  = 0,
-    ButtonPath  = nil,   -- caminho do botão M1 no PlayerGui (celular)
-    ButtonObj   = nil,
-    ButtonConn  = nil,
-    Calibrating = false,
-    CalToken    = 0,
-    CalConns    = {},
-}
-
-local function loadPunchButton()
-    if type(readfile) ~= "function" or type(isfile) ~= "function" then
-        return
-    end
-    local ok, text = pcall(function()
-        if isfile(PUNCH_BTN_FILE) then
-            return readfile(PUNCH_BTN_FILE)
-        end
-        if isfile(PUNCH_BTN_LEGACY) then
-            return readfile(PUNCH_BTN_LEGACY)
-        end
-        return nil
-    end)
-    if ok and type(text) == "string" and text ~= "" then
-        Punch.ButtonPath = text
-    end
-end
-
-local function savePunchButton()
-    if type(writefile) ~= "function" or not Punch.ButtonPath then
-        return
-    end
-    pcall(function()
-        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("TSB_BU") then
-            makefolder("TSB_BU")
-        end
-        writefile(PUNCH_BTN_FILE, Punch.ButtonPath)
-    end)
-end
-
-loadPunchButton()
-
-local function playerGui()
-    return LocalPlayer:FindFirstChildOfClass("PlayerGui")
-end
-
--- Controles do próprio Roblox (joystick, botão de pulo) e o nosso botão LOCK ON
-local function isIgnoredGui(obj)
-    return obj:FindFirstAncestor("TouchGui") ~= nil
-        or obj:FindFirstAncestor("TSBBU_LockOn") ~= nil
-end
-
--- Caminho do objeto dentro do PlayerGui. Irmãos com o mesmo nome ganham
--- um número ("Frame#2") para achar o botão certo depois.
-local function guiPath(obj, root)
-    local parts = {}
-    while obj and obj ~= root do
-        local name, same, index = obj.Name, 0, 0
-        local parent = obj.Parent
-        if parent then
-            for _, sibling in ipairs(parent:GetChildren()) do
-                if sibling.Name == name then
-                    same = same + 1
-                    if sibling == obj then
-                        index = same
-                    end
-                end
-            end
-        end
-        table.insert(parts, 1, same > 1 and (name .. "#" .. index) or name)
-        obj = obj.Parent
-    end
-    return table.concat(parts, "/")
-end
-
-local function findByPath(path)
-    local node = playerGui()
-    if not node or type(path) ~= "string" or path == "" then
-        return nil
-    end
-    for segment in string.gmatch(path, "[^/]+") do
-        local name, index = string.match(segment, "^(.-)#(%d+)$")
-        if name then
-            index = tonumber(index)
-        else
-            name, index = segment, 1
-        end
-
-        local found, seen = nil, 0
-        for _, child in ipairs(node:GetChildren()) do
-            if child.Name == name then
-                seen = seen + 1
-                if seen == index then
-                    found = child
-                    break
-                end
-            end
-        end
-        if not found then
-            return nil
-        end
-        node = found
-    end
-    return node
-end
-
--- Objetos de tela no ponto tocado (testa também o ponto somado à barra de
--- cima do Roblox, porque telas com IgnoreGuiInset ficam deslocadas)
-local function guiHitsAt(position)
-    local pg = playerGui()
-    if not pg then
-        return {}
-    end
-    local inset = Vector2.new(0, 0)
-    pcall(function()
-        inset = GuiService:GetGuiInset()
-    end)
-
-    local hits, seen = {}, {}
-    local function collect(x, y)
-        local ok, list = pcall(function()
-            return pg:GetGuiObjectsAtPosition(x, y)
-        end)
-        if ok and list then
-            for _, obj in ipairs(list) do
-                if not seen[obj] then
-                    seen[obj] = true
-                    hits[#hits + 1] = obj
-                end
-            end
-        end
-    end
-    collect(position.X, position.Y)
-    if inset.Y > 0 then
-        collect(position.X, position.Y + inset.Y)
-    end
-    return hits
-end
-
--- O toque caiu num botão do jogo (soco, skill, dash...)? Se o botão M1 já
--- foi calibrado (m1Obj), tocar nele NÃO conta como "outro botão".
-local function touchedGameButton(position, m1Obj)
-    local cam    = Workspace.CurrentCamera
-    local screen = cam and cam.ViewportSize or Vector2.new(1280, 720)
-    local hits   = guiHitsAt(position)
-
-    if m1Obj then
-        for _, obj in ipairs(hits) do
-            if obj == m1Obj or obj:IsDescendantOf(m1Obj) then
-                return false
-            end
-        end
-    end
-
-    for _, obj in ipairs(hits) do
-        if not isIgnoredGui(obj) then
-            local size = obj.AbsoluteSize
-            local small = size.X < screen.X * 0.4 and size.Y < screen.Y * 0.4
-            if small and (obj:IsA("GuiButton") or obj.Active) then
-                return true
-            end
-        end
-    end
-    return false
-end
-
--- Teclas que NÃO zeram a contagem (andar, correr, mexer câmera)
-local KEYS_NO_RESET = {
-    [Enum.KeyCode.W]            = true,
-    [Enum.KeyCode.A]            = true,
-    [Enum.KeyCode.S]            = true,
-    [Enum.KeyCode.D]            = true,
-    [Enum.KeyCode.Up]           = true,
-    [Enum.KeyCode.Down]         = true,
-    [Enum.KeyCode.Left]         = true,
-    [Enum.KeyCode.Right]        = true,
-    [Enum.KeyCode.LeftShift]    = true,
-    [Enum.KeyCode.RightShift]   = true,
-    [Enum.KeyCode.LeftControl]  = true,
-    [Enum.KeyCode.RightControl] = true,
-    [Enum.KeyCode.LeftAlt]      = true,
-    [Enum.KeyCode.RightAlt]     = true,
-    [Enum.KeyCode.Unknown]      = true,
-}
-
--- Velocidade de subida do pulo do jogo (se o jogo zerou, usa 50, o normal)
-local function jumpSpeed(hum)
-    local speed
-    if hum.UseJumpPower then
-        speed = hum.JumpPower
-    else
-        speed = math.sqrt(2 * Workspace.Gravity * hum.JumpHeight)
-    end
-    if speed ~= speed or speed < 20 then
-        speed = 50
-    end
-    return speed
-end
-
--- No chão? Confere o Humanoid e também um raio para baixo (o jogo às vezes
--- deixa o FloorMaterial como "Air" mesmo com você em pé)
-local groundParams = RaycastParams.new()
-groundParams.FilterType = Enum.RaycastFilterType.Exclude
-
-local function isGrounded(hum, root)
-    if hum.FloorMaterial ~= Enum.Material.Air then
-        return true
-    end
-    groundParams.FilterDescendantsInstances = { LocalPlayer.Character }
-    local hit = Workspace:Raycast(root.Position, Vector3.new(0, -6, 0), groundParams)
-    return hit ~= nil
-end
-
--- Devolve true se pulou, ou false + o motivo
-local function punchJump()
-    local hum, root = getRig()
-    if not hum or not root or hum.Health <= 0 then
-        return false, "sem personagem"
-    end
-
-    local now = os.clock()
-    if now - Punch.LastJump < 0.3 then
-        return false, "pulo recente"
-    end
-    if hum.Sit or hum:GetState() == Enum.HumanoidStateType.Dead then
-        return false, "sentado/morto"
-    end
-    -- só pula no chão (com 0.15s de tolerância); no ar não vira pulo duplo
-    if now - Punch.LastGround > 0.15 and not isGrounded(hum, root) then
-        return false, "no ar"
-    end
-
-    Punch.LastJump = now
-    local speed = jumpSpeed(hum)
-
-    -- 1) pulo normal (libera o estado de pulo caso o jogo tenha travado)
-    pcall(function()
-        hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
-        hum.Jump = true
-        hum:ChangeState(Enum.HumanoidStateType.Jumping)
-    end)
-
-    -- 2) conferência (até 3 vezes): se você não subiu, o jogo bloqueou o
-    --    pulo durante o soco, então a subida é dada direto no personagem
-    task.spawn(function()
-        for _ = 1, 3 do
-            task.wait(0.05)
-            if Unloaded then
-                return
-            end
-            local h, r = getRig()
-            if h ~= hum or not r or hum.Health <= 0 then
-                return
-            end
-            local v = r.AssemblyLinearVelocity
-            if v.Y >= speed * 0.4 then
-                return -- subiu: deu certo
-            end
-            pcall(function()
-                r.AssemblyLinearVelocity = Vector3.new(v.X, speed, v.Z)
-                hum:ChangeState(Enum.HumanoidStateType.Freefall)
-            end)
-        end
-    end)
-    return true
-end
-
-local function registerPunch()
-    if not State.PunchJump then
-        return
-    end
-    local now = os.clock()
-    if now - Punch.LastHit > Punch.Window then
-        Punch.Count = 0
-    end
-    Punch.LastHit = now
-    Punch.Count   = Punch.Count + 1
-
-    if Punch.Count >= Punch.Needed then
-        Punch.Count = 0
-        local ok, reason = punchJump()
-        if Punch.Debug then
-            if ok then
-                notify("PULO!", "check", 1)
-            else
-                notify("Pulo bloqueado: " .. tostring(reason), "x", 2)
-            end
-        end
-    elseif Punch.Debug then
-        notify(string.format("Soco %d/%d", Punch.Count, Punch.Needed), "info", 1)
-    end
-end
-
--- Botão M1 do celular: o script escuta o botão direto (sem depender de
--- posição na tela), e pega o botão de novo se o jogo recriar a tela
-local function unbindButton()
-    if Punch.ButtonConn then
-        pcall(function()
-            Punch.ButtonConn:Disconnect()
-        end)
-    end
-    Punch.ButtonConn, Punch.ButtonObj = nil, nil
-end
-
-local function onButtonInput(input)
-    local kind = input.UserInputType
-    if kind == Enum.UserInputType.Touch or kind == Enum.UserInputType.MouseButton1 then
-        registerPunch()
-    end
-end
-
-local function bindButton()
-    if not Punch.ButtonPath then
-        return
-    end
-    local pg  = playerGui()
-    local obj = Punch.ButtonObj
-    if obj and pg and obj.Parent and obj:IsDescendantOf(pg) then
-        return -- ainda é o mesmo botão
-    end
-
-    unbindButton()
-    local found = findByPath(Punch.ButtonPath)
-    if found and found:IsA("GuiObject") then
-        Punch.ButtonObj  = found
-        Punch.ButtonConn = found.InputBegan:Connect(onButtonInput)
-    end
-end
-
--- Calibração: o script escuta todos os botões do jogo; o primeiro que
--- receber o seu toque vira o "botão de soco" (não depende de coordenadas)
-local function stopCalibration()
-    Punch.Calibrating = false
-    for _, conn in ipairs(Punch.CalConns) do
-        pcall(function()
-            conn:Disconnect()
-        end)
-    end
-    Punch.CalConns = {}
-end
-
-local function startPunchCalibration()
-    stopCalibration()
-    local pg = playerGui()
-    if not pg then
-        notify("Não achei a tela do jogo. Tente de novo dentro da partida.", "x", 3)
-        return
-    end
-
-    Punch.Calibrating = true
-    Punch.CalToken    = Punch.CalToken + 1
-    local token   = Punch.CalToken
-    local fired   = {}
-    local pending = false
-
-    local function finish()
-        pending = false
-        if not Punch.Calibrating or Punch.CalToken ~= token then
-            return
-        end
-
-        local cam    = Workspace.CurrentCamera
-        local screen = cam and cam.ViewportSize or Vector2.new(1280, 720)
-        local best, bestIsButton = nil, false
-        for _, obj in ipairs(fired) do
-            local size = obj.AbsoluteSize
-            if size.X > 0 and size.Y > 0 and size.X < screen.X * 0.6 and size.Y < screen.Y * 0.6 then
-                local isButton = obj:IsA("GuiButton")
-                if not best
-                    or (isButton and not bestIsButton)
-                    or (isButton == bestIsButton and size.X * size.Y < best.AbsoluteSize.X * best.AbsoluteSize.Y) then
-                    best, bestIsButton = obj, isButton
-                end
-            end
-        end
-        fired = {}
-        if not best then
-            return -- tocou em algo grande ou vazio: continua esperando
-        end
-
-        Punch.ButtonPath = guiPath(best, pg)
-        savePunchButton()
-        stopCalibration()
-        unbindButton()
-        bindButton()
-        notify("Botão de soco salvo: " .. best.Name, "check", 3)
-    end
-
-    local function hook(obj)
-        if not obj:IsA("GuiObject") or isIgnoredGui(obj) then
-            return
-        end
-        local conn = obj.InputBegan:Connect(function(input)
-            if not Punch.Calibrating then
-                return
-            end
-            local kind = input.UserInputType
-            if kind ~= Enum.UserInputType.Touch and kind ~= Enum.UserInputType.MouseButton1 then
-                return
-            end
-            table.insert(fired, obj)
-            if not pending then
-                pending = true
-                task.delay(0.05, finish) -- espera todos os objetos do mesmo toque
-            end
-        end)
-        table.insert(Punch.CalConns, conn)
-    end
-
-    for _, obj in ipairs(pg:GetDescendants()) do
-        hook(obj)
-    end
-    table.insert(Punch.CalConns, pg.DescendantAdded:Connect(hook))
-
-    notify("Feche o menu e toque no botão de soco (M1) do jogo. Você tem 15 segundos.", "info", 6)
-    task.delay(15, function()
-        if Punch.Calibrating and Punch.CalToken == token then
-            stopCalibration()
-            notify("Tempo esgotado. Tente de novo.", "x", 3)
-        end
-    end)
-end
-
--- Último instante no chão (com 0.15s de tolerância no pulo) e rebind do botão
-local punchWatch = 0
-loop(RunService.Heartbeat, "PunchWatch", function()
-    if not State.PunchJump then
-        return
-    end
-    local now = os.clock()
-
-    local hum = getRig()
-    if hum and hum.FloorMaterial ~= Enum.Material.Air then
-        Punch.LastGround = now
-    end
-
-    if Punch.ButtonPath and now - punchWatch > 0.5 then
-        punchWatch = now
-        bindButton()
-    end
-end)
-
-connect(UserInputService.InputBegan, function(input, processed)
-    local kind = input.UserInputType
-
-    local ok, err = pcall(function()
-        if not State.PunchJump or Punch.Calibrating then
-            return
-        end
-
-        if kind == Enum.UserInputType.MouseButton1 then
-            if not processed then -- clique no mundo (PC), não em botão/chat
-                registerPunch()
-            end
-        elseif kind == Enum.UserInputType.MouseButton2 then
-            Punch.Count = 0
-        elseif kind == Enum.UserInputType.Keyboard then
-            -- outro golpe (skill, dash, bloqueio): zera a contagem
-            if not UserInputService:GetFocusedTextBox() and not KEYS_NO_RESET[input.KeyCode] then
-                Punch.Count = 0
-            end
-        elseif kind == Enum.UserInputType.Touch then
-            local position = input.Position
-            if Punch.ButtonObj then
-                -- botão M1 calibrado: ele mesmo conta os socos. Um toque em
-                -- OUTRO botão do jogo (skill, dash...) zera a contagem.
-                task.defer(function()
-                    if os.clock() - Punch.LastHit < 0.15 then
-                        return -- esse toque foi o próprio soco
-                    end
-                    if touchedGameButton(position, Punch.ButtonObj) then
-                        Punch.Count = 0
-                    end
-                end)
-            elseif touchedGameButton(position, nil) then
-                -- sem calibrar: qualquer botão do jogo conta como soco
-                registerPunch()
-            end
-        end
-    end)
-    if not ok then
-        warnOnce("PunchJump", err)
-    end
-end)
-
--- Zera a contagem ao respawnar
-connect(LocalPlayer.CharacterAdded, function()
-    Punch.Count = 0
-end)
-
---------------------------------------------------------------------
--- Lock On (botão na tela: trava no player mais perto)
---------------------------------------------------------------------
--- * Um botão "LOCK ON" fica na tela (dá pra arrastar).
--- * Toque: escolhe o alvo (mais perto de você ou do centro da tela)
---   e trava nele. Toque de novo para soltar.
--- * Modo Camera: a câmera mira no alvo (com Camera Height).
---   Modo Stick: o seu personagem gruda atrás do alvo.
--- * "Lock Button Position" trava o botão no lugar.
--- * Nenhum clique ou tecla virtual é enviado.
-local Lock = {
-    Mode       = "Camera",   -- Camera | Stick
-    Select     = "Nearest",  -- Nearest | Closest To Center
-    Part       = "Head",     -- Head | Body
-    MaxDist    = 200,
-    StickDist  = 4,          -- distância atrás do alvo no modo Stick
-    PosLocked  = false,      -- trava de posição do botão
-    BtnSize    = 80,
-    CamHeight  = 5,          -- sobe a câmera (studs) enquanto trava
-    ShowDot    = true,       -- ponto em cima do alvo (estilo GTA)
-    DotSize    = 4,          -- ponto bem pequeno (px)
-    Target     = nil,
-    Gui        = nil,
-    Button     = nil,
-    Stroke     = nil,
-    Dot        = nil,
-    Label      = nil,
-    Scale      = nil,
-    Parts      = {},
-    PosX       = 0,
-    PosY       = 0,
-}
-
-local LOCK_POS_FILE   = "TSB_BU/LockButton.txt"
-local LOCK_POS_LEGACY = "Buk/LockButton.txt" -- versões antigas
-local LOCK_STEP_NAME  = "TSBBU_LockOn"
-
 -- Parte do alvo que a câmera mira
-local function lockPartOf(char)
-    if Lock.Part == "Head" then
+local function lockPartOf(char, which)
+    if (which or Lock.Part) == "Head" then
         return char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
     end
     return char:FindFirstChild("HumanoidRootPart")
@@ -1520,64 +937,130 @@ local function lockPartOf(char)
         or char:FindFirstChild("Torso")
 end
 
--- Jogador vivo e com a parte necessária? Retorna humanoid e parte
-local function lockAlive(plr)
+-- Jogador vivo e com a parte necessária? Retorna humanoid, parte e personagem
+local function lockAlive(plr, partName)
     local char = plr.Character
     if not char then
-        return nil, nil
+        return nil, nil, nil
     end
     local hum  = char:FindFirstChildOfClass("Humanoid")
-    local part = lockPartOf(char)
+    local part = lockPartOf(char, partName)
     if not hum or hum.Health <= 0 or not part then
-        return nil, nil
+        return nil, nil, nil
     end
-    return hum, part
+    return hum, part, char
 end
 
-local function pickLockTarget()
-    local _, root = getRig()
-    if not root then
-        return nil
+-- Escudo de spawn (ForceField): não vale a pena mirar
+local function shielded(char)
+    return Lock.IgnoreShield and char:FindFirstChildOfClass("ForceField") ~= nil
+end
+
+-- Tem parede entre a câmera e o alvo? (parte invisível e sem colisão não conta)
+local function hasLineOfSight(part, char)
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        return true
     end
 
-    local cam = Workspace.CurrentCamera
-    local best, bestScore = nil, math.huge
+    local origin = cam.CFrame.Position
+    local ignore = { cam, char }
+    if LocalPlayer.Character then
+        table.insert(ignore, LocalPlayer.Character)
+    end
+
+    for _ = 1, 4 do
+        RayParams.FilterDescendantsInstances = ignore
+        local hit = Workspace:Raycast(origin, part.Position - origin, RayParams)
+        if not hit then
+            return true
+        end
+        local inst = hit.Instance
+        if inst.Transparency >= 0.9 and not inst.CanCollide then
+            table.insert(ignore, inst)
+        else
+            return false
+        end
+    end
+    return false
+end
+
+-- Escolhe o inimigo ideal: dentro do FOV, visível (se wallCheck) e o melhor
+-- pela regra selectMode. Retorna jogador, parte e personagem.
+local function pickTarget(cam, fovRadius, selectMode, wallCheck, partName)
+    local camPos = cam.CFrame.Position
+    local vs     = cam.ViewportSize
+    local cx, cy = vs.X / 2, vs.Y / 2
+
+    local best, bestPart, bestChar, bestScore = nil, nil, nil, math.huge
 
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local hum, part = lockAlive(plr)
-            if hum then
-                local dist = (part.Position - root.Position).Magnitude
+        if plr ~= LocalPlayer and isEnemy(plr) then
+            local hum, part, char = lockAlive(plr, partName)
+            if hum and not shielded(char) then
+                local dist = (part.Position - camPos).Magnitude
                 if dist <= Lock.MaxDist then
-                    local score = dist
-                    if Lock.Select == "Closest To Center" then
-                        score = nil
-                        if cam then
-                            local sp, onScreen = cam:WorldToViewportPoint(part.Position)
-                            if onScreen then
-                                local vs = cam.ViewportSize
-                                local dx, dy = sp.X - vs.X / 2, sp.Y - vs.Y / 2
-                                score = math.sqrt(dx * dx + dy * dy)
+                    local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+                    if onScreen then
+                        local dx, dy = sp.X - cx, sp.Y - cy
+                        local screenDist = math.sqrt(dx * dx + dy * dy)
+                        if screenDist <= fovRadius then
+                            local score = (selectMode == "Nearest") and dist or screenDist
+                            if score < bestScore
+                                and (not wallCheck or hasLineOfSight(part, char)) then
+                                best, bestPart, bestChar, bestScore = plr, part, char, score
                             end
                         end
-                    end
-                    if score and score < bestScore then
-                        best, bestScore = plr, score
                     end
                 end
             end
         end
     end
 
-    return best
+    return best, bestPart, bestChar
+end
+
+-- Alvo do Lock On / Aimbot
+local function pickLockTarget(cam)
+    local plr = pickTarget(cam, Lock.FOV, Lock.Select, Lock.WallCheck, Lock.Part)
+    return plr
+end
+
+-- O alvo atual continua valendo? (vivo, inimigo, perto, visível)
+local function targetStillValid(plr, camPos, now)
+    if plr.Parent ~= Players or not isEnemy(plr) then
+        return false
+    end
+
+    local hum, part, char = lockAlive(plr)
+    if not hum or shielded(char) then
+        return false
+    end
+
+    if (part.Position - camPos).Magnitude > Lock.MaxDist * 1.25 then
+        return false
+    end
+
+    if Lock.WallCheck then
+        if hasLineOfSight(part, char) then
+            Lock.LastSeen = now
+        elseif now - Lock.LastSeen > 0.35 then
+            -- ficou atrás da parede por mais de 0,35s: solta
+            return false
+        end
+    end
+
+    return true
 end
 
 --------------------------------------------------------------------
 -- Visual do botão
 --------------------------------------------------------------------
--- Cores do botão: parado (branco) e travado (verde)
+-- Cores do botão: parado (branco), procurando (amarelo) e travado (verde)
 local LOCK_IDLE_ACCENT = Color3.fromRGB(255, 255, 255)
 local LOCK_IDLE_BG     = Color3.fromRGB(14, 14, 18)
+local LOCK_WAIT_ACCENT = Color3.fromRGB(255, 196, 60)
+local LOCK_WAIT_BG     = Color3.fromRGB(34, 26, 8)
 local LOCK_ON_ACCENT   = Color3.fromRGB(80, 255, 120)
 local LOCK_ON_BG       = Color3.fromRGB(8, 28, 14)
 
@@ -1604,23 +1087,32 @@ local function updateLockButton()
         return
     end
 
-    local locked = Lock.Target ~= nil
-    local accent = locked and LOCK_ON_ACCENT or LOCK_IDLE_ACCENT
+    local locked  = Lock.Target ~= nil
+    local waiting = lockActive() and not locked
+
+    local accent, bg = LOCK_IDLE_ACCENT, LOCK_IDLE_BG
+    if locked then
+        accent, bg = LOCK_ON_ACCENT, LOCK_ON_BG
+    elseif waiting then
+        accent, bg = LOCK_WAIT_ACCENT, LOCK_WAIT_BG
+    end
 
     if Lock.Label then
         if locked then
             local name = tostring(Lock.Target.DisplayName or Lock.Target.Name)
             Lock.Label.Text = string.sub(name, 1, 9)
+        elseif waiting then
+            Lock.Label.Text = "BUSCANDO"
         else
             Lock.Label.Text = "LOCK ON"
         end
         tweenProps(Lock.Label, { TextColor3 = accent })
     end
 
-    tweenProps(btn, { BackgroundColor3 = locked and LOCK_ON_BG or LOCK_IDLE_BG })
+    tweenProps(btn, { BackgroundColor3 = bg })
 
     if Lock.Stroke then
-        tweenProps(Lock.Stroke, { Color = accent, Transparency = locked and 0 or 0.45 })
+        tweenProps(Lock.Stroke, { Color = accent, Transparency = (locked or waiting) and 0 or 0.45 })
     end
 
     for _, part in ipairs(Lock.Parts) do
@@ -1629,13 +1121,6 @@ local function updateLockButton()
         else
             tweenProps(part, { BackgroundColor3 = accent })
         end
-    end
-end
-
-local function resizeLockDot(size)
-    Lock.DotSize = size
-    if Lock.Dot then
-        Lock.Dot.Size = UDim2.fromOffset(size, size)
     end
 end
 
@@ -1665,26 +1150,68 @@ local function updateLockDot(part)
     end
 end
 
-local function releaseLock()
+local function setFovCircle()
+    if Lock.Fov then
+        Lock.Fov.Size    = UDim2.fromOffset(Lock.FOV * 2, Lock.FOV * 2)
+        Lock.Fov.Visible = Lock.ShowFOV
+    end
+    if Lock.MagicFov then
+        Lock.MagicFov.Size    = UDim2.fromOffset(Magic.FOV * 2, Magic.FOV * 2)
+        Lock.MagicFov.Visible = Magic.Enabled and Magic.ShowFOV
+    end
+end
+
+--------------------------------------------------------------------
+-- Ligar / desligar / trocar de alvo
+--------------------------------------------------------------------
+local function setTarget(plr)
+    Lock.Target   = plr
+    Lock.LastSeen = os.clock()
+    updateLockButton()
+end
+
+local function clearTarget()
     Lock.Target = nil
     hideLockDot()
     updateLockButton()
 end
 
-local function toggleLock()
-    if Lock.Target then
-        releaseLock()
+local function setLockEnabled(state)
+    state = state and true or false
+    if Lock.Enabled == state then
         return
     end
-
-    local plr = pickLockTarget()
-    if not plr then
-        notify("Nenhum jogador por perto.", "x", 2)
-        return
-    end
-
-    Lock.Target = plr
+    Lock.Enabled  = state
+    Lock.Target   = nil
+    Lock.LastPick = 0
+    hideLockDot()
     updateLockButton()
+end
+
+local function startLock()
+    setLockEnabled(true)
+
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        return
+    end
+
+    local plr = pickLockTarget(cam)
+    if plr then
+        setTarget(plr)
+    elseif not Lock.AutoSwitch then
+        setLockEnabled(false)
+        notify("Nenhum inimigo na mira.", "x", 2)
+    end
+    -- com Auto Switch ligado, fica "BUSCANDO" até aparecer um inimigo
+end
+
+local function toggleLock()
+    if Lock.Enabled then
+        setLockEnabled(false)
+    else
+        startLock()
+    end
 end
 
 --------------------------------------------------------------------
@@ -1785,6 +1312,54 @@ local function buildLockButton()
     Lock.Gui   = gui
     Lock.Parts = {}
 
+    -- Círculo do FOV: centro da tela (a mira). Não pega toque.
+    local fov = Instance.new("Frame")
+    fov.Name                   = "FOV"
+    fov.AnchorPoint            = Vector2.new(0.5, 0.5)
+    fov.Position               = UDim2.fromScale(0.5, 0.5)
+    fov.Size                   = UDim2.fromOffset(Lock.FOV * 2, Lock.FOV * 2)
+    fov.BackgroundTransparency = 1
+    fov.BorderSizePixel        = 0
+    fov.Active                 = false
+    fov.Visible                = Lock.ShowFOV
+    fov.Parent                 = gui
+    Lock.Fov = fov
+
+    local fovCorner = Instance.new("UICorner")
+    fovCorner.CornerRadius = UDim.new(1, 0)
+    fovCorner.Parent       = fov
+
+    local fovStroke = Instance.new("UIStroke")
+    fovStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    fovStroke.Thickness       = 1.5
+    fovStroke.Transparency    = 0.5
+    fovStroke.Color           = Color3.fromRGB(255, 255, 255)
+    fovStroke.Parent          = fov
+
+    -- Círculo do FOV da Bala Mágica (vermelho). Também não pega toque.
+    local mfov = Instance.new("Frame")
+    mfov.Name                   = "MagicFOV"
+    mfov.AnchorPoint            = Vector2.new(0.5, 0.5)
+    mfov.Position               = UDim2.fromScale(0.5, 0.5)
+    mfov.Size                   = UDim2.fromOffset(Magic.FOV * 2, Magic.FOV * 2)
+    mfov.BackgroundTransparency = 1
+    mfov.BorderSizePixel        = 0
+    mfov.Active                 = false
+    mfov.Visible                = Magic.Enabled and Magic.ShowFOV
+    mfov.Parent                 = gui
+    Lock.MagicFov = mfov
+
+    local mfovCorner = Instance.new("UICorner")
+    mfovCorner.CornerRadius = UDim.new(1, 0)
+    mfovCorner.Parent       = mfov
+
+    local mfovStroke = Instance.new("UIStroke")
+    mfovStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    mfovStroke.Thickness       = 1.5
+    mfovStroke.Transparency    = 0.4
+    mfovStroke.Color           = Color3.fromRGB(255, 80, 80)
+    mfovStroke.Parent          = mfov
+
     -- Botão: quadrado arredondado escuro. A borda muda de cor ao travar.
     -- (âncora no centro: o "clique" encolhe a partir do meio)
     local btn = Instance.new("TextButton")
@@ -1879,7 +1454,7 @@ local function buildLockButton()
     centerCorner.Parent       = center
     table.insert(Lock.Parts, center)
 
-    -- Texto embaixo: "LOCK ON" ou o nome do alvo travado
+    -- Texto embaixo: "LOCK ON", "BUSCANDO" ou o nome do alvo travado
     local label = Instance.new("TextLabel")
     label.Name                   = "Label"
     label.BackgroundTransparency = 1
@@ -1926,7 +1501,7 @@ local function buildLockButton()
         setLockPos(size.X - Lock.BtnSize - 24, size.Y * 0.45)
     end
 
-    -- Toque: abre/solta o lock. Arrastar: move o botão (se não estiver travado)
+    -- Toque: liga/desliga o lock. Arrastar: move o botão (se não estiver travado)
     local pressInput, pressStart, btnStartX, btnStartY, dragged = nil, nil, 0, 0, false
 
     connect(btn.InputBegan, function(input)
@@ -1993,50 +1568,486 @@ local function resizeLockButton(size)
 end
 
 --------------------------------------------------------------------
+-- Tecla do PC (opcional)
+--------------------------------------------------------------------
+local function lockKeyMatches(input)
+    local key = Lock.Key
+    if key == "None" then
+        return false
+    end
+    if key == LOCK_KEY_HOLD then
+        return input.UserInputType == Enum.UserInputType.MouseButton2
+    end
+    return input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode.Name == key
+end
+
+connect(UserInputService.InputBegan, function(input)
+    if Unloaded or not lockKeyMatches(input) then
+        return
+    end
+    if UserInputService:GetFocusedTextBox() then
+        return -- digitando no chat
+    end
+    if Lock.Key == LOCK_KEY_HOLD then
+        startLock()
+    else
+        toggleLock()
+    end
+end)
+
+connect(UserInputService.InputEnded, function(input)
+    if Lock.Key == LOCK_KEY_HOLD and input.UserInputType == Enum.UserInputType.MouseButton2 then
+        setLockEnabled(false)
+    end
+end)
+
+--------------------------------------------------------------------
 -- Loop do lock
 --------------------------------------------------------------------
-local function lockStep()
-    local plr = Lock.Target
-    if not plr then
+local function lockStep(dt)
+    if not lockActive() then
         return
     end
 
-    local hum, part = lockAlive(plr)
-    local myHum, root = getRig()
+    local cam   = Workspace.CurrentCamera
+    local myHum = getRig()
 
-    -- alvo morreu/saiu ou você morreu: solta
-    if not hum or not myHum or not root or myHum.Health <= 0 then
-        releaseLock()
-        return
-    end
-
-    if (part.Position - root.Position).Magnitude > Lock.MaxDist * 1.5 then
-        releaseLock()
-        return
-    end
-
-    local cam = Workspace.CurrentCamera
-
-    if Lock.Mode == "Stick" then
-        local theirRoot = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
-        if theirRoot then
-            root.CFrame = theirRoot.CFrame * CFrame.new(0, 0, Lock.StickDist)
-            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+    -- você morreu (ou sem câmera): solta o alvo e espera o respawn
+    if not cam or not myHum or myHum.Health <= 0 then
+        if Lock.Target then
+            clearTarget()
         end
-    elseif cam then
-        -- sobe a câmera e continua olhando para o alvo
-        local from = cam.CFrame.Position + Vector3.new(0, Lock.CamHeight, 0)
-        cam.CFrame = CFrame.new(from, part.Position)
+        return
     end
+
+    local now    = os.clock()
+    local camPos = cam.CFrame.Position
+
+    -- 1) o alvo atual ainda vale?
+    local plr = Lock.Target
+    if plr and not targetStillValid(plr, camPos, now) then
+        if Lock.AutoSwitch or Lock.Always then
+            clearTarget()
+        else
+            setLockEnabled(false)
+            return
+        end
+        plr = nil
+    end
+
+    -- 2) sem alvo: procura o próximo inimigo (a cada 0,05 s)
+    if not plr then
+        if now - Lock.LastPick < 0.05 then
+            return
+        end
+        Lock.LastPick = now
+        plr = pickLockTarget(cam)
+        if not plr then
+            return
+        end
+        setTarget(plr)
+    end
+
+    local _, part, char = lockAlive(plr)
+    if not part then
+        return
+    end
+
+    -- 3) mira (com antecipação do movimento, se ligada)
+    local aimPos = part.Position
+    if Lock.Predict > 0 then
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if root then
+            aimPos = aimPos + root.AssemblyLinearVelocity * Lock.Predict
+        end
+    end
+
+    local goal = CFrame.new(camPos, aimPos)
+    if Lock.Smooth > 0 then
+        -- suavização que não depende do FPS do aparelho
+        local step  = clamp(dt or 0.016, 0, 0.1) * 60
+        local alpha = 1 - (Lock.Smooth / 100) ^ step
+        goal = cam.CFrame:Lerp(goal, alpha)
+    end
+    cam.CFrame = goal
 
     updateLockDot(part)
 end
 
 -- Por último no frame: nenhuma câmera do jogo consegue sobrescrever a mira
-RunService:BindToRenderStep(LOCK_STEP_NAME, Enum.RenderPriority.Last.Value, function()
-    local ok, err = pcall(lockStep)
+RunService:BindToRenderStep(LOCK_STEP_NAME, Enum.RenderPriority.Last.Value, function(dt)
+    local ok, err = pcall(lockStep, dt)
     if not ok then
         warnOnce("Lock On", err)
+    end
+end)
+
+--------------------------------------------------------------------
+-- Bala Mágica (Magic Bullet)
+--------------------------------------------------------------------
+-- Os tiros do jogo vão direto no inimigo escolhido (o mais perto da mira,
+-- dentro do FOV da Bala Mágica). Funciona nos jogos em que a arma atira por
+-- Raycast / FindPartOnRay / raio da câmera (ScreenPointToRay).
+-- * Só mexe em raio LONGO que sai de perto da sua câmera ou do seu
+--   personagem (tiro). Chão, pés, câmera e as chamadas deste script ficam
+--   de fora.
+-- * Through Walls: o raio só enxerga o alvo, então atravessa parede
+--   (depende do servidor do jogo aceitar o acerto).
+-- * Hit Chance: chance (%) de cada tiro ser redirecionado.
+local MAGIC_MIN_LEN    = 40 -- raios menores que isso (studs) não são tiro
+local MAGIC_ORIGIN_MAX = 30 -- o raio tem que sair a no máximo isso de você
+
+local function magicSupported()
+    return type(hookmetamethod) == "function"
+        and type(getnamecallmethod) == "function"
+        and type(checkcaller) == "function"
+end
+
+-- O raio sai de perto de você? (sem chamar nada do jogo aqui dentro: um
+-- namecall dentro do hook bagunçaria a chamada original)
+local function magicShotOrigin(origin)
+    local cam = Workspace.CurrentCamera
+    if cam and (origin - cam.CFrame.Position).Magnitude <= MAGIC_ORIGIN_MAX then
+        return true
+    end
+    local root = Rig.Root
+    return root ~= nil and (origin - root.Position).Magnitude <= MAGIC_ORIGIN_MAX
+end
+
+local function redirectedRay(ray, part)
+    return Ray.new(ray.Origin, (part.Position - ray.Origin).Unit * ray.Direction.Magnitude)
+end
+
+-- Lógica do hook (trocada a cada execução; o hook em si é instalado uma vez)
+MH.Handler = function(old, method, self, ...)
+    -- Remote Log (debug): só GUARDA o que o jogo manda pro servidor. O texto é
+    -- montado fora do hook (aqui dentro não pode chamar nada do jogo)
+    if MH.Log and (method == "FireServer" or method == "InvokeServer") and not checkcaller() then
+        local now  = os.clock()
+        local last = MH.LogSeen[self]
+        local q    = MH.LogQueue
+        if (not last or now - last > 0.25) and #q < 40 then
+            MH.LogSeen[self] = now
+            q[#q + 1] = { Remote = self, Method = method, Args = table.pack(...) }
+        end
+    end
+
+    local part = MH.Part
+    if not Magic.Enabled or not part or not MH.Roll or not part.Parent then
+        return old(self, ...)
+    end
+
+    -- chamadas do próprio script (ex.: Wall Check) passam direto
+    if checkcaller() then
+        return old(self, ...)
+    end
+
+    if self == Workspace then
+        if method == "Raycast" then
+            local origin, direction = ...
+            if typeof(origin) == "Vector3" and typeof(direction) == "Vector3"
+                and direction.Magnitude >= MAGIC_MIN_LEN and magicShotOrigin(origin) then
+                local args = table.pack(...)
+                args[2] = (part.Position - origin).Unit * direction.Magnitude
+                if Magic.Walls and MH.Char then
+                    local params = RaycastParams.new()
+                    params.FilterType = Enum.RaycastFilterType.Include
+                    params.FilterDescendantsInstances = { MH.Char }
+                    args[3] = params
+                    args.n = max(args.n, 3)
+                end
+                if type(setnamecallmethod) == "function" then
+                    setnamecallmethod(method)
+                end
+                return old(self, table.unpack(args, 1, args.n))
+            end
+
+        elseif method == "FindPartOnRay"
+            or method == "FindPartOnRayWithIgnoreList"
+            or method == "FindPartOnRayWithWhitelist" then
+            local ray = ...
+            if typeof(ray) == "Ray" and ray.Direction.Magnitude >= MAGIC_MIN_LEN
+                and magicShotOrigin(ray.Origin) then
+                local args = table.pack(...)
+                args[1] = redirectedRay(ray, part)
+                if Magic.Walls and method == "FindPartOnRayWithWhitelist" and MH.Char then
+                    args[2] = { MH.Char }
+                    args.n = max(args.n, 2)
+                end
+                if type(setnamecallmethod) == "function" then
+                    setnamecallmethod(method)
+                end
+                return old(self, table.unpack(args, 1, args.n))
+            end
+        end
+
+    elseif method == "ViewportPointToRay" or method == "ScreenPointToRay" then
+        if self == Workspace.CurrentCamera then
+            local ray = old(self, ...)
+            if typeof(ray) == "Ray" then
+                return redirectedRay(ray, part)
+            end
+            return ray
+        end
+    end
+
+    return old(self, ...)
+end
+
+-- Instala o hook uma vez só (fica no env). Retorna true se está instalado.
+local function installMagicHook()
+    if MH.Installed then
+        return true
+    end
+    if not magicSupported() then
+        return false
+    end
+
+    local wrap = type(newcclosure) == "function" and newcclosure or function(f) return f end
+
+    local ok = pcall(function()
+        local old
+        old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+            -- desligado: passa direto (quase não gasta nada)
+            if not MH.On then
+                return old(self, ...)
+            end
+            local method  = getnamecallmethod()
+            local handler = MH.Handler
+            if handler then
+                return handler(old, method, self, ...)
+            end
+            return old(self, ...)
+        end))
+    end)
+
+    if ok then
+        MH.Installed = true
+    else
+        warnOnce("Magic Bullet", "não consegui instalar o hook (hookmetamethod falhou)")
+    end
+    return ok
+end
+
+local MagicToggle = nil -- o toggle da interface (criado lá embaixo)
+local LogToggle   = nil
+
+-- O hook só trabalha quando a Bala Mágica ou o Remote Log está ligado
+local function refreshHook()
+    MH.On = Magic.Enabled or MH.Log == true
+end
+
+local function setMagic(state)
+    state = state and true or false
+
+    if state and not installMagicHook() then
+        Magic.Enabled = false
+        refreshHook()
+        MH.Part, MH.Char, MH.Plr = nil, nil, nil
+        setFovCircle()
+        notify("Seu executor não suporta a Bala Mágica (precisa de hookmetamethod, getnamecallmethod e checkcaller).", "x", 5)
+        if MagicToggle then
+            pcall(function()
+                MagicToggle:Set(false)
+            end)
+        end
+        return
+    end
+
+    Magic.Enabled = state
+    refreshHook()
+    if not state then
+        MH.Part, MH.Char, MH.Plr = nil, nil, nil
+    end
+    setFovCircle()
+end
+
+--------------------------------------------------------------------
+-- Remote Log (debug): ajuda a adaptar a Bala Mágica ao jogo
+--------------------------------------------------------------------
+local RemoteLines = {}
+
+local function setRemoteLog(state)
+    state = state and true or false
+
+    if state and not installMagicHook() then
+        MH.Log = false
+        refreshHook()
+        notify("Seu executor não suporta o Remote Log (precisa de hookmetamethod, getnamecallmethod e checkcaller).", "x", 5)
+        if LogToggle then
+            pcall(function()
+                LogToggle:Set(false)
+            end)
+        end
+        return
+    end
+
+    MH.Log = state
+    refreshHook()
+    if state then
+        notify("Remote Log ligado: atire/ataque algumas vezes e toque em Copy Remote Log.", "info", 4)
+    end
+end
+
+local function fmtArg(v)
+    local t = typeof(v)
+    if t == "string" then
+        return string.format("%q", string.sub(v, 1, 40))
+    elseif t == "number" then
+        return tostring(floor(v * 100 + 0.5) / 100)
+    elseif t == "boolean" or t == "nil" then
+        return tostring(v)
+    elseif t == "Instance" then
+        return "Instance(" .. v.ClassName .. ":" .. v.Name .. ")"
+    elseif t == "Vector3" or t == "Vector2" or t == "CFrame" or t == "Color3" then
+        return t .. "(" .. tostring(v) .. ")"
+    elseif t == "table" then
+        local n = 0
+        for _ in pairs(v) do
+            n = n + 1
+        end
+        return "table(" .. n .. ")"
+    end
+    return t
+end
+
+local function fmtRemote(entry)
+    local path = "?"
+    pcall(function()
+        path = entry.Remote:GetFullName()
+    end)
+    local parts = {}
+    for i = 1, math.min(entry.Args.n, 6) do
+        parts[i] = fmtArg(entry.Args[i])
+    end
+    return string.format("%s [%s] (%s)", path, entry.Method, table.concat(parts, ", "))
+end
+
+-- Passa o que o hook guardou para texto (fora do hook, a 4x por segundo)
+local flushClock, lastNote = 0, 0
+
+connect(RunService.Heartbeat, function()
+    if not MH.Log then
+        return
+    end
+    local now = os.clock()
+    if now - flushClock < 0.25 then
+        return
+    end
+    flushClock = now
+
+    local q = MH.LogQueue
+    if #q == 0 then
+        return
+    end
+    MH.LogQueue = {}
+
+    local lastLine = nil
+    for i = 1, math.min(#q, 8) do
+        local ok, line = pcall(fmtRemote, q[i])
+        if ok then
+            lastLine = line
+            print("[MVS Duels][Remote] " .. line)
+            table.insert(RemoteLines, line)
+            if #RemoteLines > 40 then
+                table.remove(RemoteLines, 1)
+            end
+        end
+    end
+
+    -- uma notificação por segundo (dá pra ler no celular)
+    if lastLine and now - lastNote >= 1 then
+        lastNote = now
+        notify(string.sub(lastLine, 1, 90), "info", 2)
+    end
+end)
+
+-- Resumo do jogo: ajuda a acertar o Team Check e a arma
+local function infoHeader()
+    local lines = { "PlaceId: " .. tostring(game.PlaceId) }
+
+    local myTeam = LocalPlayer.Team
+    lines[#lines + 1] = "Meu time: " .. (myTeam and myTeam.Name or "nenhum")
+
+    local tools = {}
+    for _, holder in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChildOfClass("Backpack") }) do
+        if holder then
+            for _, child in ipairs(holder:GetChildren()) do
+                if child:IsA("Tool") then
+                    table.insert(tools, child.Name)
+                end
+            end
+        end
+    end
+    lines[#lines + 1] = "Minhas armas: " .. (#tools > 0 and table.concat(tools, ", ") or "nenhuma")
+
+    local others = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and #others < 12 then
+            table.insert(others, plr.Name .. "=" .. (plr.Team and plr.Team.Name or "sem time"))
+        end
+    end
+    lines[#lines + 1] = "Outros: " .. (#others > 0 and table.concat(others, ", ") or "ninguém")
+
+    return table.concat(lines, "\n")
+end
+
+local function copyRemoteLog()
+    if #RemoteLines == 0 then
+        notify("O log está vazio. Ligue o Remote Log e dê alguns tiros/ataques.", "info", 4)
+        return
+    end
+
+    local text = infoHeader() .. "\n\n" .. table.concat(RemoteLines, "\n")
+
+    if type(setclipboard) == "function" then
+        local ok = pcall(setclipboard, text)
+        if ok then
+            notify("Log copiado! Cole no chat.", "check", 3)
+            return
+        end
+    end
+
+    print(text)
+    notify("Seu executor não copia pro clipboard: o log foi impresso no console.", "info", 5)
+end
+
+-- Escolhe o alvo da Bala Mágica (30 vezes por segundo, não a cada tiro)
+local magicClock, rollClock = 0, 0
+
+connect(RunService.Heartbeat, function()
+    if not Magic.Enabled then
+        return
+    end
+
+    local now = os.clock()
+    if now - magicClock < 0.03 then
+        return
+    end
+    magicClock = now
+
+    local ok, err = pcall(function()
+        local cam   = Workspace.CurrentCamera
+        local myHum = getRig() -- também mantém o Rig.Root em dia para o hook
+
+        -- você morreu (ou sem câmera): nada de redirecionar tiro
+        if not cam or not myHum or myHum.Health <= 0 then
+            MH.Plr, MH.Part, MH.Char = nil, nil, nil
+            return
+        end
+
+        -- Hit Chance: sorteia a cada 0,15 s (um tiro faz vários raios)
+        if now - rollClock >= 0.15 then
+            rollClock = now
+            MH.Roll = math.random(1, 100) <= Magic.HitChance
+        end
+
+        local wallCheck = Lock.WallCheck and not Magic.Walls
+        local plr, part, char = pickTarget(cam, Magic.FOV, "Closest To Crosshair", wallCheck, Magic.Part)
+        MH.Plr, MH.Part, MH.Char = plr, part, char
+    end)
+    if not ok then
+        warnOnce("Magic Bullet", err)
     end
 end)
 
@@ -2048,19 +2059,20 @@ buildLockButton()
 local function Cleanup()
     Ready = false
 
-    -- desliga tudo
+    Lock.Enabled = false
+    Lock.Always  = false
+    Lock.Target  = nil
+
+    -- ESP
     ESP.Name, ESP.Distance, ESP.Health, ESP.Box, ESP.Highlight = false, false, false, false, false
 
-    -- Punch Jump
-    State.PunchJump = false
-    stopCalibration()
-    unbindButton()
-
-    -- devolve a velocidade original do jogo
-    State.WalkSpeedOn = false
-    Hook.On           = false
-    pcall(restoreSpeed)
-    disconnectOrig()
+    -- Bala Mágica: desliga (o hook continua no jogo, mas passa direto)
+    Magic.Enabled = false
+    MH.On         = false
+    MH.Log        = false
+    MH.LogQueue   = {}
+    MH.Handler    = nil
+    MH.Part, MH.Char, MH.Plr = nil, nil, nil
 
     for _, conn in ipairs(Connections) do
         pcall(function()
@@ -2072,7 +2084,6 @@ local function Cleanup()
     pcall(clearESP)
     pcall(clearHighlight)
 
-    Lock.Target = nil
     pcall(function()
         RunService:UnbindFromRenderStep(LOCK_STEP_NAME)
     end)
@@ -2080,7 +2091,8 @@ local function Cleanup()
         pcall(function()
             Lock.Gui:Destroy()
         end)
-        Lock.Gui, Lock.Button, Lock.Stroke, Lock.Dot = nil, nil, nil, nil
+        Lock.Gui, Lock.Button, Lock.Stroke, Lock.Dot, Lock.Fov = nil, nil, nil, nil, nil
+        Lock.MagicFov = nil
         Lock.Label, Lock.Scale, Lock.Parts = nil, nil, {}
     end
 
@@ -2122,7 +2134,7 @@ local function confirmUnload()
     local ok = pcall(function()
         Window:Dialog({
             Title   = "Unload Script",
-            Content = "Isso remove o TSB BU, desliga tudo e fecha a janela. Deseja continuar?",
+            Content = "Isso remove o script, desliga tudo e fecha a janela. Deseja continuar?",
             Buttons = {
                 {
                     Title    = "Cancelar",
@@ -2145,37 +2157,197 @@ local function confirmUnload()
 end
 
 --------------------------------------------------------------------
--- Interface
+-- Interface (2 abas: Aimbot e ESP)
 --------------------------------------------------------------------
-local function newSection(tab, title, icon)
+local function newSection(tab, title, icon, opened)
     return tab:Section({
         Title     = title,
         Icon      = icon,
         Box       = true,
         BoxBorder = true,
-        Opened    = true,
+        Opened    = opened ~= false,
     })
 end
 
--- Aba 1: Lock On ---------------------------------------------------
-local LockTab = Window:Tab({
-    Title = "Lock On",
+-- Aba 1: Aimbot (Aimbot + Alvo + Mira + Botão + Bala Mágica + Settings) -----
+local AimTab = Window:Tab({
+    Title = "Aimbot",
     Icon  = "crosshair",
 })
 
-local ButtonSection = newSection(LockTab, "Button", "mouse-pointer-click")
+local AimbotSection = newSection(AimTab, "Aimbot", "crosshair")
+
+AimbotSection:Toggle({
+    Title = "Aimbot",
+    Desc  = "Mira sozinho no inimigo mais perto da mira, sem apertar o botão LOCK ON. Usa o Team Check, Wall Check, FOV e Smoothness das seções Alvo e Mira",
+    Flag  = "Aim_Always",
+    Value = false,
+    Callback = function(state)
+        Lock.Always   = state
+        Lock.LastPick = 0
+        if not state and not Lock.Enabled then
+            clearTarget()
+        else
+            updateLockButton()
+        end
+        queueSave()
+    end,
+})
+
+local TargetSection = newSection(AimTab, "Alvo", "crosshair")
+
+TargetSection:Toggle({
+    Title = "Team Check",
+    Desc  = "Só trava em inimigos, nunca no seu time. Se o jogo for todos contra todos e não travar em ninguém, desligue",
+    Flag  = "Lock_TeamCheck",
+    Value = true,
+    Callback = function(state)
+        Lock.TeamCheck = state
+        if Lock.Target and not isEnemy(Lock.Target) then
+            clearTarget()
+        end
+        queueSave()
+    end,
+})
+
+TargetSection:Toggle({
+    Title = "Wall Check",
+    Desc  = "Não trava em quem está atrás de parede",
+    Flag  = "Lock_WallCheck",
+    Value = true,
+    Callback = function(state)
+        Lock.WallCheck = state
+        queueSave()
+    end,
+})
+
+TargetSection:Toggle({
+    Title = "Ignore Spawn Shield",
+    Desc  = "Ignora quem acabou de nascer e está com escudo (ForceField)",
+    Flag  = "Lock_IgnoreShield",
+    Value = true,
+    Callback = function(state)
+        Lock.IgnoreShield = state
+        queueSave()
+    end,
+})
+
+TargetSection:Toggle({
+    Title = "Auto Switch",
+    Desc  = "Matou o alvo? Já trava no próximo inimigo. Desligado: o lock desliga quando o alvo morre",
+    Flag  = "Lock_AutoSwitch",
+    Value = true,
+    Callback = function(state)
+        Lock.AutoSwitch = state
+        queueSave()
+    end,
+})
+
+TargetSection:Dropdown({
+    Title  = "Aim Part",
+    Desc   = "Parte do corpo que a mira segue",
+    Flag   = "Lock_Part",
+    Values = { "Head", "Body" },
+    Value  = "Head",
+    Callback = function(option)
+        local name = optionName(option)
+        if name == "Head" or name == "Body" then
+            Lock.Part = name
+        end
+        queueSave()
+    end,
+})
+
+TargetSection:Dropdown({
+    Title  = "Target Select",
+    Desc   = "Closest To Crosshair: o mais perto da mira. Nearest: o mais perto de você",
+    Flag   = "Lock_Select",
+    Values = { "Closest To Crosshair", "Nearest" },
+    Value  = "Closest To Crosshair",
+    Callback = function(option)
+        local name = optionName(option)
+        if name == "Closest To Crosshair" or name == "Nearest" then
+            Lock.Select = name
+        end
+        queueSave()
+    end,
+})
+
+-- Mira -------------------------------------------------------------
+local AimSection = newSection(AimTab, "Mira", "target")
+
+AimSection:Slider({
+    Title = "Max Distance",
+    Desc  = "Distância máxima do alvo (studs)",
+    Flag  = "Lock_MaxDist",
+    Step  = 25,
+    Value = { Min = 50, Max = 2000, Default = 300 },
+    Callback = function(value)
+        Lock.MaxDist = clamp(value, 50, 2000)
+        queueSave()
+    end,
+})
+
+AimSection:Slider({
+    Title = "FOV",
+    Desc  = "Raio do círculo em volta da mira: só trava em quem estiver dentro dele",
+    Flag  = "Lock_FOV",
+    Step  = 10,
+    Value = { Min = 50, Max = 800, Default = 220 },
+    Callback = function(value)
+        Lock.FOV = clamp(value, 50, 800)
+        setFovCircle()
+        queueSave()
+    end,
+})
+
+AimSection:Toggle({
+    Title = "Show FOV Circle",
+    Desc  = "Mostra o círculo do FOV na tela",
+    Flag  = "Lock_ShowFOV",
+    Value = true,
+    Callback = function(state)
+        Lock.ShowFOV = state
+        setFovCircle()
+        queueSave()
+    end,
+})
+
+AimSection:Slider({
+    Title = "Smoothness",
+    Desc  = "0 = trava seco, sem delay. Quanto maior, mais suave a câmera vai até o alvo",
+    Flag  = "Lock_Smooth",
+    Step  = 5,
+    Value = { Min = 0, Max = 95, Default = 0 },
+    Callback = function(value)
+        Lock.Smooth = clamp(value, 0, 95)
+        queueSave()
+    end,
+})
+
+AimSection:Slider({
+    Title = "Prediction",
+    Desc  = "Mira um pouco à frente de quem está correndo. 0 = desligado",
+    Flag  = "Lock_Predict",
+    Step  = 1,
+    Value = { Min = 0, Max = 30, Default = 0 },
+    Callback = function(value)
+        Lock.Predict = clamp(value, 0, 30) / 100
+        queueSave()
+    end,
+})
+
+-- Botão / tecla ----------------------------------------------------
+local ButtonSection = newSection(AimTab, "Botão LOCK ON", "mouse-pointer-click", false)
 
 ButtonSection:Toggle({
     Title = "Show Button",
-    Desc  = "Mostra o botão LOCK ON na tela (toque para travar/soltar no player mais perto)",
+    Desc  = "Mostra o botão LOCK ON na tela (toque para ligar/desligar)",
     Flag  = "Lock_ShowButton",
     Value = true,
     Callback = function(state)
-        if Lock.Gui then
-            Lock.Gui.Enabled = state
-        end
-        if not state then
-            releaseLock()
+        if Lock.Button then
+            Lock.Button.Visible = state
         end
         queueSave()
     end,
@@ -2204,202 +2376,125 @@ ButtonSection:Slider({
     end,
 })
 
--- Aba 2: ESP -------------------------------------------------------
-local ESPTab = Window:Tab({
-    Title = "ESP",
-    Icon  = "eye",
+ButtonSection:Dropdown({
+    Title  = "Lock Key (PC)",
+    Desc   = "Tecla para ligar/desligar o lock no PC. \"" .. LOCK_KEY_HOLD .. "\": trava enquanto você segura o botão direito do mouse",
+    Flag   = "Lock_Key",
+    Values = { "None", "Q", "E", "Z", "X", "C", "V", "G", LOCK_KEY_HOLD },
+    Value  = "None",
+    Callback = function(option)
+        local name = optionName(option)
+        if type(name) == "string" then
+            if Lock.Key == LOCK_KEY_HOLD and name ~= LOCK_KEY_HOLD then
+                setLockEnabled(false)
+            end
+            Lock.Key = name
+        end
+        queueSave()
+    end,
 })
 
-local FeaturesSection = newSection(ESPTab, "ESP", "scan-eye")
+local MagicSection = newSection(AimTab, "Magic Bullet (Bala Mágica)", "wand-sparkles")
 
-FeaturesSection:Toggle({
-    Title = "Esp Name",
-    Desc  = "Mostra o apelido do jogador (se ele não tiver, mostra o user)",
-    Flag  = "Esp_Name",
+MagicToggle = MagicSection:Toggle({
+    Title = "Magic Bullet",
+    Desc  = "Seus tiros vão direto no inimigo mais perto da mira (dentro do círculo vermelho). Só atira em inimigo: usa o Team Check, o Ignore Spawn Shield e o Max Distance (seções Alvo e Mira)",
+    Flag  = "Magic_On",
     Value = false,
     Callback = function(state)
-        setESP("Name", state)
+        setMagic(state)
         queueSave()
     end,
 })
 
-FeaturesSection:Toggle({
-    Title = "Esp Distance",
-    Desc  = "Mostra a distância até o jogador",
-    Flag  = "Esp_Distance",
+MagicSection:Toggle({
+    Title = "Through Walls",
+    Desc  = "O tiro atravessa parede e acerta o alvo. Só funciona nos jogos em que o servidor aceita o acerto",
+    Flag  = "Magic_Walls",
     Value = false,
     Callback = function(state)
-        setESP("Distance", state)
+        Magic.Walls = state
         queueSave()
     end,
 })
 
-FeaturesSection:Toggle({
-    Title = "Esp Health",
-    Desc  = "Mostra a barra de vida dos jogadores",
-    Flag  = "Esp_Health",
-    Value = false,
-    Callback = function(state)
-        setESP("Health", state)
+MagicSection:Dropdown({
+    Title  = "Hit Part",
+    Desc   = "Onde o tiro acerta",
+    Flag   = "Magic_Part",
+    Values = { "Head", "Body" },
+    Value  = "Head",
+    Callback = function(option)
+        local name = optionName(option)
+        if name == "Head" or name == "Body" then
+            Magic.Part = name
+        end
         queueSave()
     end,
 })
 
-FeaturesSection:Toggle({
-    Title = "Esp Highlight",
-    Desc  = "Contorno e brilho ao redor dos jogadores, dá pra ver através da parede",
-    Flag  = "Esp_Highlight",
-    Value = false,
-    Callback = function(state)
-        setESP("Highlight", state)
-        queueSave()
-    end,
-})
-
-FeaturesSection:Toggle({
-    Title = "Esp Box Corner",
-    Desc  = "Caixa em cantos ao redor dos jogadores",
-    Flag  = "Esp_BoxCorner",
-    Value = false,
-    Callback = function(state)
-        setESP("Box", state)
-        queueSave()
-    end,
-})
-
-local OptionsSection = newSection(ESPTab, "ESP Options", "sliders-horizontal")
-
-OptionsSection:Slider({
-    Title = "Max Distance",
-    Desc  = "Distância máxima para mostrar o ESP (studs)",
-    Flag  = "Esp_MaxDistance",
-    Step  = 50,
-    Value = { Min = 100, Max = 5000, Default = 5000 },
-    Callback = function(value)
-        ESP.MaxDistance = value
-        queueSave()
-    end,
-})
-
-OptionsSection:Colorpicker({
-    Title   = "Esp Color",
-    Desc    = "Cor do nome, da caixa e do highlight (padrão: branco)",
-    Flag    = "Esp_Color",
-    Default = Color3.fromRGB(255, 255, 255),
-    Callback = function(color)
-        ESP.Color = color
-        applyESPColor()
-        applyHighlightColor()
-        queueSave()
-    end,
-})
-
-OptionsSection:Slider({
-    Title = "Highlight Transparency",
-    Desc  = "Transparência do preenchimento do Esp Highlight. 0 = bem cheio, 100 = só o contorno",
-    Flag  = "Esp_HighlightTransparency",
+MagicSection:Slider({
+    Title = "Hit Chance",
+    Desc  = "Chance (%) de cada tiro ser redirecionado",
+    Flag  = "Magic_HitChance",
     Step  = 5,
-    Value = { Min = 0, Max = 100, Default = 65 },
+    Value = { Min = 5, Max = 100, Default = 100 },
     Callback = function(value)
-        ESP.HLAlpha = clamp(value, 0, 100) / 100
-        applyHighlightAlpha()
+        Magic.HitChance = clamp(value, 1, 100)
         queueSave()
     end,
 })
 
--- Aba 3: Player ----------------------------------------------------
-local PlayerTab = Window:Tab({
-    Title = "Player",
-    Icon  = "user",
-})
-
-local SpeedSection = newSection(PlayerTab, "Speed", "gauge")
-
-SpeedSection:Toggle({
-    Title = "WalkSpeed",
-    Desc  = "WalkSpeed de verdade: o jogo não consegue resetar a velocidade (volta ao normal ao desligar)",
-    Flag  = "Player_WalkSpeedOn",
-    Value = false,
-    Callback = function(state)
-        setWalkSpeed(state)
-        queueSave()
-    end,
-})
-
-SpeedSection:Slider({
-    Title = "Speed",
-    Desc  = "Velocidade de andar (o normal do Roblox é 16)",
-    Flag  = "Player_WalkSpeed",
-    Step  = 1,
-    Value = { Min = 1, Max = 120, Default = 32 },
+MagicSection:Slider({
+    Title = "Magic FOV",
+    Desc  = "Raio do círculo vermelho: só redireciona o tiro pra quem estiver dentro dele",
+    Flag  = "Magic_FOV",
+    Step  = 10,
+    Value = { Min = 50, Max = 1000, Default = 300 },
     Callback = function(value)
-        State.WalkSpeed = clamp(value, 1, 120)
+        Magic.FOV = clamp(value, 50, 1000)
+        setFovCircle()
         queueSave()
     end,
 })
 
-local PunchSection = newSection(PlayerTab, "Punch Jump", "zap")
-
-PunchSection:Toggle({
-    Title = "Punch Jump",
-    Desc  = "Deu 3 socos M1 seguidos: o personagem pula uma vez",
-    Flag  = "Player_PunchJump",
+MagicSection:Toggle({
+    Title = "Show Magic FOV",
+    Desc  = "Mostra o círculo vermelho da Bala Mágica na tela",
+    Flag  = "Magic_ShowFOV",
     Value = true,
     Callback = function(state)
-        State.PunchJump = state
-        Punch.Count     = 0
+        Magic.ShowFOV = state
+        setFovCircle()
         queueSave()
     end,
 })
 
-PunchSection:Slider({
-    Title = "Combo Time (ms)",
-    Desc  = "Tempo máximo entre um soco e o outro. Passou disso, a contagem zera (recomendado: 700)",
-    Flag  = "Player_PunchWindow",
-    Step  = 50,
-    Value = { Min = 200, Max = 2000, Default = 700 },
-    Callback = function(value)
-        Punch.Window = clamp(value, 200, 2000) / 1000
-        queueSave()
-    end,
-})
+local DebugSection = newSection(AimTab, "Debug (adaptar ao jogo)", "bug", false)
 
-PunchSection:Toggle({
-    Title = "Show Punch Count",
-    Desc  = "Mostra na tela \"Soco 1/3\" e \"PULO!\" (e o motivo se o pulo não acontecer). Bom pra testar",
-    Flag  = "Player_PunchDebug",
+-- (sem Flag de propósito: o Remote Log sempre começa desligado)
+LogToggle = DebugSection:Toggle({
+    Title = "Remote Log",
+    Desc  = "Anota o que o jogo manda pro servidor quando você atira/ataca. Ligue, dê alguns tiros e toque em Copy Remote Log",
     Value = false,
     Callback = function(state)
-        Punch.Debug = state
-        queueSave()
+        setRemoteLog(state)
     end,
 })
 
-PunchSection:Button({
-    Title = "Set M1 Button (Mobile)",
-    Desc  = "No celular: aperte, feche o menu e toque no botão de soco do jogo (só uma vez)",
-    Icon  = "mouse-pointer-click",
+DebugSection:Button({
+    Title = "Copy Remote Log",
+    Desc  = "Copia o log (com seu time, suas armas e os times dos outros) pra você colar no chat",
+    Icon  = "copy",
     Callback = function()
-        startPunchCalibration()
+        copyRemoteLog()
     end,
 })
 
--- Aviso: no celular o Punch Jump só conta socos depois de calibrar o botão M1
-if UserInputService.TouchEnabled and not Punch.ButtonPath then
-    task.delay(2, function()
-        notify("Punch Jump: pra ficar certinho no celular, aperte Set M1 Button (aba Player) uma vez.", "info", 6)
-    end)
-end
+-- Settings ---------------------------------------------------------
+local SettingsSection = newSection(AimTab, "Settings", "settings", false)
 
--- Aba 4: Settings --------------------------------------------------
-local SettingsTab = Window:Tab({
-    Title = "Settings",
-    Icon  = "settings",
-})
-
-local InterfaceSection = newSection(SettingsTab, "Interface", "palette")
-
-InterfaceSection:Toggle({
+SettingsSection:Toggle({
     Title = "Transparent",
     Desc  = "Deixa o fundo da janela semitransparente",
     Flag  = "Theme_Transparent",
@@ -2412,7 +2507,7 @@ InterfaceSection:Toggle({
     end,
 })
 
-local MenuKeybind = InterfaceSection:Keybind({
+local MenuKeybind = SettingsSection:Keybind({
     Title = "Menu Key",
     Desc  = "Tecla para abrir e fechar a janela",
     Flag  = "UI_MenuKey",
@@ -2423,25 +2518,126 @@ local MenuKeybind = InterfaceSection:Keybind({
     end,
 })
 
-local ConfigSection = newSection(SettingsTab, "Configuration", "save")
-
-ConfigSection:Button({
-    Title = "Rejoin Server",
-    Desc  = "Reentra no mesmo servidor",
-    Icon  = "refresh-cw",
-    Callback = function()
-        pcall(function()
-            game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
-        end)
-    end,
-})
-
-ConfigSection:Button({
+SettingsSection:Button({
     Title = "Unload Script",
     Desc  = "Remove o script, desliga tudo e fecha a janela",
     Icon  = "trash-2",
     Callback = function()
         confirmUnload()
+    end,
+})
+
+-- Aba 2: ESP -------------------------------------------------------
+local EspTab = Window:Tab({
+    Title = "ESP",
+    Icon  = "eye",
+})
+
+local EspSection = newSection(EspTab, "ESP", "scan-eye")
+
+EspSection:Toggle({
+    Title = "Esp Name",
+    Desc  = "Mostra o apelido do jogador (se ele não tiver, mostra o user)",
+    Flag  = "Esp_Name",
+    Value = false,
+    Callback = function(state)
+        setESP("Name", state)
+        queueSave()
+    end,
+})
+
+EspSection:Toggle({
+    Title = "Esp Distance",
+    Desc  = "Mostra a distância até o jogador",
+    Flag  = "Esp_Distance",
+    Value = false,
+    Callback = function(state)
+        setESP("Distance", state)
+        queueSave()
+    end,
+})
+
+EspSection:Toggle({
+    Title = "Esp Health",
+    Desc  = "Mostra a barra de vida dos jogadores",
+    Flag  = "Esp_Health",
+    Value = false,
+    Callback = function(state)
+        setESP("Health", state)
+        queueSave()
+    end,
+})
+
+EspSection:Toggle({
+    Title = "Esp Highlight",
+    Desc  = "Contorno e brilho ao redor dos jogadores, dá pra ver através da parede",
+    Flag  = "Esp_Highlight",
+    Value = false,
+    Callback = function(state)
+        setESP("Highlight", state)
+        queueSave()
+    end,
+})
+
+EspSection:Toggle({
+    Title = "Esp Box Corner",
+    Desc  = "Caixa em cantos ao redor dos jogadores",
+    Flag  = "Esp_BoxCorner",
+    Value = false,
+    Callback = function(state)
+        setESP("Box", state)
+        queueSave()
+    end,
+})
+
+local EspOptionsSection = newSection(EspTab, "ESP Options", "sliders-horizontal")
+
+EspOptionsSection:Toggle({
+    Title = "Team Check",
+    Desc  = "Mostra o ESP só nos inimigos (esconde o seu time)",
+    Flag  = "Esp_TeamCheck",
+    Value = true,
+    Callback = function(state)
+        ESP.TeamCheck = state
+        queueSave()
+    end,
+})
+
+EspOptionsSection:Slider({
+    Title = "Max Distance",
+    Desc  = "Distância máxima para mostrar o ESP (studs). Mais baixo = só quem está na sua arena",
+    Flag  = "Esp_MaxDistance",
+    Step  = 50,
+    Value = { Min = 100, Max = 5000, Default = 400 },
+    Callback = function(value)
+        ESP.MaxDistance = value
+        queueSave()
+    end,
+})
+
+EspOptionsSection:Colorpicker({
+    Title   = "Esp Color",
+    Desc    = "Cor do nome, da caixa e do highlight (padrão: branco)",
+    Flag    = "Esp_Color",
+    Default = Color3.fromRGB(255, 255, 255),
+    Callback = function(color)
+        ESP.Color = color
+        applyESPColor()
+        applyHighlightColor()
+        queueSave()
+    end,
+})
+
+EspOptionsSection:Slider({
+    Title = "Highlight Transparency",
+    Desc  = "Transparência do preenchimento do Esp Highlight. 0 = bem cheio, 100 = só o contorno",
+    Flag  = "Esp_HighlightTransparency",
+    Step  = 5,
+    Value = { Min = 0, Max = 100, Default = 65 },
+    Callback = function(value)
+        ESP.HLAlpha = clamp(value, 0, 100) / 100
+        applyHighlightAlpha()
+        queueSave()
     end,
 })
 
@@ -2473,9 +2669,16 @@ pcall(function()
     end
 end)
 
--- Abre direto na aba Lock On
+-- Garante que o círculo do FOV e o botão reflitam a config carregada
+setFovCircle()
+if Lock.Button then
+    Lock.Button.Size = UDim2.fromOffset(Lock.BtnSize, Lock.BtnSize)
+    setLockPos(Lock.PosX, Lock.PosY)
+end
+
+-- Abre direto na aba Aimbot
 pcall(function()
-    LockTab:Select()
+    AimTab:Select()
 end)
 
-notify("TSB BU v" .. VERSION .. " carregado! Abra/feche o menu com a Menu Key (padrão: RightShift).", "check", 4)
+notify("MVS Duels v" .. VERSION .. " carregado! Abra/feche o menu com a Menu Key (padrão: RightShift).", "check", 4)
