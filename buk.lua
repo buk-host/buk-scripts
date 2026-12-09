@@ -3,7 +3,7 @@
     Feito pra: Assassinos vs. Xerifes DUELS (Murderers VS Sheriffs DUELS)
     UI  : WindUI
     Abas: Aimbot (Aimbot + Bala Mágica + Settings) | ESP
-    Menu: RightShift (pode ser trocado em Settings > Menu Key)
+    Menu: botão flutuante "MVS Duels" (toque para abrir/fechar)
 ]]
 
 local VERSION = "5.3"
@@ -114,7 +114,6 @@ local Window = WindUI:CreateWindow({
     Size          = isMobile and UDim2.fromOffset(560, 340) or UDim2.fromOffset(580, 460),
     SideBarWidth  = isMobile and 150 or 180,
     HideSearchBar = true,
-    ToggleKey     = Enum.KeyCode.RightShift,
     OpenButton    = {
         Title     = "MVS Duels",
         Enabled   = true,
@@ -225,25 +224,6 @@ local function getRig()
     return Rig.Hum, Rig.Root
 end
 
-local function applyMenuKey(value)
-    local key = nil
-    if typeof(value) == "EnumItem" then
-        key = value
-    elseif type(value) == "string" then
-        local ok, result = pcall(function()
-            return Enum.KeyCode[value]
-        end)
-        if ok then
-            key = result
-        end
-    end
-    if key then
-        pcall(function()
-            Window:SetToggleKey(key)
-        end)
-    end
-end
-
 -- Dropdown da WindUI pode devolver texto ou tabela: pega sempre o texto
 local function optionName(option)
     if type(option) == "table" then
@@ -279,6 +259,7 @@ local Lock = {
     FOV          = 220,                    -- raio do círculo (px)
     ShowFOV      = true,
     Smooth       = 0,                      -- 0..95 (0 = trava seco, sem delay)
+    ReleaseOutFOV = true,                  -- solta o alvo (para de puxar) quando ele sai do FOV
     Predict      = 0,                      -- segundos de antecipação (0 = desligado)
     Key          = "None",                 -- tecla do PC
     PosLocked    = false,                  -- trava de posição do botão
@@ -1039,6 +1020,23 @@ local function targetStillValid(plr, camPos, now)
 
     if (part.Position - camPos).Magnitude > Lock.MaxDist * 1.25 then
         return false
+    end
+
+    -- saiu do círculo do FOV: solta o alvo (a câmera para de puxar)
+    if Lock.ReleaseOutFOV then
+        local cam = Workspace.CurrentCamera
+        if not cam then
+            return false
+        end
+        local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+        if not onScreen then
+            return false
+        end
+        local vs = cam.ViewportSize
+        local dx, dy = sp.X - vs.X / 2, sp.Y - vs.Y / 2
+        if dx * dx + dy * dy > Lock.FOV * Lock.FOV then
+            return false
+        end
     end
 
     if Lock.WallCheck then
@@ -2325,6 +2323,17 @@ AimSection:Slider({
     end,
 })
 
+AimSection:Toggle({
+    Title = "Release Outside FOV",
+    Desc  = "Se o inimigo sair do círculo do FOV, a mira solta ele e para de puxar (funciona junto com o Smoothness)",
+    Flag  = "Lock_ReleaseOutFOV",
+    Value = true,
+    Callback = function(state)
+        Lock.ReleaseOutFOV = state
+        queueSave()
+    end,
+})
+
 AimSection:Slider({
     Title = "Prediction",
     Desc  = "Mira um pouco à frente de quem está correndo. 0 = desligado",
@@ -2507,14 +2516,26 @@ SettingsSection:Toggle({
     end,
 })
 
-local MenuKeybind = SettingsSection:Keybind({
-    Title = "Menu Key",
-    Desc  = "Tecla para abrir e fechar a janela",
-    Flag  = "UI_MenuKey",
-    Value = "RightShift",
-    Callback = function(key)
-        applyMenuKey(key)
-        queueSave()
+SettingsSection:Button({
+    Title = "Save Settings",
+    Desc  = "Salva agora todas as configurações (também salva sozinho 2s depois de qualquer mudança)",
+    Icon  = "save",
+    Callback = function()
+        if not Config then
+            notify("Não foi possível salvar: o sistema de config da WindUI não está disponível.", "x", 4)
+            return
+        end
+        saveToken = saveToken + 1 -- cancela algum auto-save que estava na fila
+        local ok, res = pcall(function()
+            return Config:Save()
+        end)
+        saveLockPos() -- posição do botão LOCK ON
+        if ok and res ~= false then
+            notify("Configurações salvas!", "check", 2.5)
+        else
+            notify("Erro ao salvar as configurações.", "x", 4)
+            warn("[MVS Duels] Save Settings: " .. tostring(res))
+        end
     end,
 })
 
@@ -2661,14 +2682,6 @@ end
 -- A partir daqui, qualquer mudança dispara o auto-save
 Ready = true
 
--- Garante que a tecla do menu salva seja aplicada
-pcall(function()
-    local key = MenuKeybind and MenuKeybind.Value
-    if key ~= nil then
-        applyMenuKey(key)
-    end
-end)
-
 -- Garante que o círculo do FOV e o botão reflitam a config carregada
 setFovCircle()
 if Lock.Button then
@@ -2681,4 +2694,4 @@ pcall(function()
     AimTab:Select()
 end)
 
-notify("MVS Duels v" .. VERSION .. " carregado! Abra/feche o menu com a Menu Key (padrão: RightShift).", "check", 4)
+notify("MVS Duels v" .. VERSION .. " carregado! Toque no botão MVS Duels para abrir/fechar o menu.", "check", 4)
