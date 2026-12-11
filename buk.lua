@@ -2,7 +2,7 @@
     MVS Duels  |  v5.3
     Feito pra: Assassinos vs. Xerifes DUELS (Murderers VS Sheriffs DUELS)
     UI  : WindUI
-    Abas: Aimbot (Aimbot + Bala Mágica + Settings) | ESP
+    Abas: Main (WalkSpeed) | Aimbot (Aimbot + Bala Mágica + Settings) | ESP
     Menu: botão flutuante "MVS Duels" (toque para abrir/fechar)
 ]]
 
@@ -2052,6 +2052,52 @@ end)
 buildLockButton()
 
 --------------------------------------------------------------------
+-- Main: WalkSpeed (velocidade de andar)
+--------------------------------------------------------------------
+-- * Ligado, força a velocidade do slider a cada frame (o respawn ou o jogo
+--   não "resetam" ela).
+-- * Desligado, devolve a velocidade que o personagem tinha antes.
+local Movement = {
+    Enabled  = false, -- toggle WalkSpeed ligado
+    Speed    = 50,    -- velocidade alvo (16 = padrão do Roblox)
+    Hum      = nil,   -- humanoid que estamos controlando
+    Original = nil,   -- velocidade que ele tinha antes de a gente mexer
+}
+
+-- Devolve a velocidade original (se o personagem ainda existir)
+local function restoreWalkSpeed()
+    local hum = Movement.Hum
+    if hum and hum.Parent and Movement.Original then
+        pcall(function()
+            hum.WalkSpeed = Movement.Original
+        end)
+    end
+    Movement.Hum, Movement.Original = nil, nil
+end
+
+-- Aplica a velocidade no personagem atual
+local function applyWalkSpeed()
+    local hum = getRig()
+    if not hum then
+        return
+    end
+    if Movement.Hum ~= hum then
+        -- personagem novo (ou primeira vez): guarda a velocidade original
+        Movement.Hum      = hum
+        Movement.Original = hum.WalkSpeed
+    end
+    if hum.WalkSpeed ~= Movement.Speed then
+        hum.WalkSpeed = Movement.Speed
+    end
+end
+
+loop(RunService.Heartbeat, "WalkSpeed", function()
+    if Movement.Enabled then
+        applyWalkSpeed()
+    end
+end)
+
+--------------------------------------------------------------------
 -- Unload (limpa tudo e fecha a janela)
 --------------------------------------------------------------------
 local function Cleanup()
@@ -2060,6 +2106,10 @@ local function Cleanup()
     Lock.Enabled = false
     Lock.Always  = false
     Lock.Target  = nil
+
+    -- Main: devolve a velocidade original do personagem
+    Movement.Enabled = false
+    pcall(restoreWalkSpeed)
 
     -- ESP
     ESP.Name, ESP.Distance, ESP.Health, ESP.Box, ESP.Highlight = false, false, false, false, false
@@ -2155,7 +2205,7 @@ local function confirmUnload()
 end
 
 --------------------------------------------------------------------
--- Interface (2 abas: Aimbot e ESP)
+-- Interface (3 abas: Main, Aimbot e ESP)
 --------------------------------------------------------------------
 local function newSection(tab, title, icon, opened)
     return tab:Section({
@@ -2167,7 +2217,41 @@ local function newSection(tab, title, icon, opened)
     })
 end
 
--- Aba 1: Aimbot (Aimbot + Alvo + Mira + Botão + Bala Mágica + Settings) -----
+-- Aba 1: Main (WalkSpeed) -----------------------------------------
+local MainTab = Window:Tab({
+    Title = "Main",
+    Icon  = "home",
+})
+
+local MovementSection = newSection(MainTab, "Movement", "footprints")
+
+MovementSection:Toggle({
+    Title = "WalkSpeed",
+    Desc  = "Liga a velocidade de andar escolhida no slider abaixo",
+    Flag  = "Main_WalkSpeed",
+    Value = false,
+    Callback = function(state)
+        Movement.Enabled = state
+        if not state then
+            restoreWalkSpeed()
+        end
+        queueSave()
+    end,
+})
+
+MovementSection:Slider({
+    Title = "Speed",
+    Desc  = "Velocidade de andar (16 = padrão do Roblox)",
+    Flag  = "Main_Speed",
+    Step  = 1,
+    Value = { Min = 16, Max = 200, Default = 50 },
+    Callback = function(value)
+        Movement.Speed = clamp(value, 16, 200)
+        queueSave()
+    end,
+})
+
+-- Aba 2: Aimbot (Aimbot + Alvo + Mira + Botão + Bala Mágica + Settings) -----
 local AimTab = Window:Tab({
     Title = "Aimbot",
     Icon  = "crosshair",
@@ -2548,7 +2632,7 @@ SettingsSection:Button({
     end,
 })
 
--- Aba 2: ESP -------------------------------------------------------
+-- Aba 3: ESP -------------------------------------------------------
 local EspTab = Window:Tab({
     Title = "ESP",
     Icon  = "eye",
@@ -2689,9 +2773,9 @@ if Lock.Button then
     setLockPos(Lock.PosX, Lock.PosY)
 end
 
--- Abre direto na aba Aimbot
+-- Abre direto na aba Main
 pcall(function()
-    AimTab:Select()
+    MainTab:Select()
 end)
 
 notify("MVS Duels v" .. VERSION .. " carregado! Toque no botão MVS Duels para abrir/fechar o menu.", "check", 4)
