@@ -2,7 +2,7 @@
     MVS Duels  |  v5.3
     Feito pra: Assassinos vs. Xerifes DUELS (Murderers VS Sheriffs DUELS)
     UI  : WindUI
-    Abas: Main (WalkSpeed) | Aimbot (Aimbot + Bala Mágica + Settings) | ESP
+    Abas: Main (WalkSpeed) | Aimbot (Aimbot + Lock On + Settings) | ESP
     Menu: botão flutuante "MVS Duels" (toque para abrir/fechar)
 ]]
 
@@ -238,7 +238,7 @@ end
 -- * Um botão "LOCK ON" fica na tela (dá pra arrastar). No PC dá pra usar
 --   também uma tecla (Lock Key).
 -- * Ligado, a câmera mira sozinha no inimigo mais perto da sua mira
---   (centro da tela), dentro do círculo FOV.
+--   (centro da tela).
 -- * Só trava em INIMIGOS (Team Check). Não trava em quem está atrás de
 --   parede (Wall Check) nem em quem está com escudo de spawn.
 -- * Matou o alvo: com Auto Switch ele já pega o próximo inimigo.
@@ -256,10 +256,7 @@ local Lock = {
     IgnoreShield = true,
     AutoSwitch   = true,
     MaxDist      = 300,
-    FOV          = 220,                    -- raio do círculo (px)
-    ShowFOV      = true,
     Smooth       = 0,                      -- 0..95 (0 = trava seco, sem delay)
-    ReleaseOutFOV = true,                  -- solta o alvo (para de puxar) quando ele sai do FOV
     Predict      = 0,                      -- segundos de antecipação (0 = desligado)
     Key          = "None",                 -- tecla do PC
     PosLocked    = false,                  -- trava de posição do botão
@@ -270,8 +267,6 @@ local Lock = {
     Button       = nil,
     Stroke       = nil,
     Dot          = nil,
-    Fov          = nil,
-    MagicFov     = nil,
     Label        = nil,
     Scale        = nil,
     Parts        = {},
@@ -283,28 +278,6 @@ local Lock = {
 local function lockActive()
     return Lock.Enabled or Lock.Always
 end
-
--- Bala Mágica (Magic Bullet): configurações
-local Magic = {
-    Enabled   = false,
-    Walls     = false,  -- Through Walls: o tiro atravessa parede e acerta o alvo
-    Part      = "Head", -- Head | Body
-    HitChance = 100,    -- 1..100 (%)
-    FOV       = 300,    -- raio do círculo da Bala Mágica (px)
-    ShowFOV   = true,
-}
-
--- Estado do hook (fica no env: o hook não empilha se o script rodar de novo).
--- O hook só olha estes campos; a lógica fica em MH.Handler (trocada a cada execução)
-local MH = env.TSBBU_Magic
-if not MH then
-    MH = { Installed = false }
-    env.TSBBU_Magic = MH
-end
-MH.On, MH.Part, MH.Char, MH.Plr, MH.Roll, MH.Handler = false, nil, nil, nil, true, nil
-MH.Log      = false -- Remote Log (debug)
-MH.LogQueue = {}
-MH.LogSeen  = setmetatable({}, { __mode = "k" })
 
 local LOCK_POS_FILE   = "TSB_BU/LockButton.txt"
 local LOCK_POS_LEGACY = "Buk/LockButton.txt" -- versões antigas
@@ -966,9 +939,9 @@ local function hasLineOfSight(part, char)
     return false
 end
 
--- Escolhe o inimigo ideal: dentro do FOV, visível (se wallCheck) e o melhor
+-- Escolhe o inimigo ideal: na tela, visível (se wallCheck) e o melhor
 -- pela regra selectMode. Retorna jogador, parte e personagem.
-local function pickTarget(cam, fovRadius, selectMode, wallCheck, partName)
+local function pickTarget(cam, selectMode, wallCheck, partName)
     local camPos = cam.CFrame.Position
     local vs     = cam.ViewportSize
     local cx, cy = vs.X / 2, vs.Y / 2
@@ -985,12 +958,10 @@ local function pickTarget(cam, fovRadius, selectMode, wallCheck, partName)
                     if onScreen then
                         local dx, dy = sp.X - cx, sp.Y - cy
                         local screenDist = math.sqrt(dx * dx + dy * dy)
-                        if screenDist <= fovRadius then
-                            local score = (selectMode == "Nearest") and dist or screenDist
-                            if score < bestScore
-                                and (not wallCheck or hasLineOfSight(part, char)) then
-                                best, bestPart, bestChar, bestScore = plr, part, char, score
-                            end
+                        local score = (selectMode == "Nearest") and dist or screenDist
+                        if score < bestScore
+                            and (not wallCheck or hasLineOfSight(part, char)) then
+                            best, bestPart, bestChar, bestScore = plr, part, char, score
                         end
                     end
                 end
@@ -1003,7 +974,7 @@ end
 
 -- Alvo do Lock On / Aimbot
 local function pickLockTarget(cam)
-    local plr = pickTarget(cam, Lock.FOV, Lock.Select, Lock.WallCheck, Lock.Part)
+    local plr = pickTarget(cam, Lock.Select, Lock.WallCheck, Lock.Part)
     return plr
 end
 
@@ -1022,21 +993,14 @@ local function targetStillValid(plr, camPos, now)
         return false
     end
 
-    -- saiu do círculo do FOV: solta o alvo (a câmera para de puxar)
-    if Lock.ReleaseOutFOV then
-        local cam = Workspace.CurrentCamera
-        if not cam then
-            return false
-        end
-        local sp, onScreen = cam:WorldToViewportPoint(part.Position)
-        if not onScreen then
-            return false
-        end
-        local vs = cam.ViewportSize
-        local dx, dy = sp.X - vs.X / 2, sp.Y - vs.Y / 2
-        if dx * dx + dy * dy > Lock.FOV * Lock.FOV then
-            return false
-        end
+    -- saiu da tela: solta o alvo (a câmera para de puxar)
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        return false
+    end
+    local _, onScreen = cam:WorldToViewportPoint(part.Position)
+    if not onScreen then
+        return false
     end
 
     if Lock.WallCheck then
@@ -1145,17 +1109,6 @@ local function updateLockDot(part)
         dot.Visible  = true
     else
         dot.Visible = false
-    end
-end
-
-local function setFovCircle()
-    if Lock.Fov then
-        Lock.Fov.Size    = UDim2.fromOffset(Lock.FOV * 2, Lock.FOV * 2)
-        Lock.Fov.Visible = Lock.ShowFOV
-    end
-    if Lock.MagicFov then
-        Lock.MagicFov.Size    = UDim2.fromOffset(Magic.FOV * 2, Magic.FOV * 2)
-        Lock.MagicFov.Visible = Magic.Enabled and Magic.ShowFOV
     end
 end
 
@@ -1309,54 +1262,6 @@ local function buildLockButton()
     end
     Lock.Gui   = gui
     Lock.Parts = {}
-
-    -- Círculo do FOV: centro da tela (a mira). Não pega toque.
-    local fov = Instance.new("Frame")
-    fov.Name                   = "FOV"
-    fov.AnchorPoint            = Vector2.new(0.5, 0.5)
-    fov.Position               = UDim2.fromScale(0.5, 0.5)
-    fov.Size                   = UDim2.fromOffset(Lock.FOV * 2, Lock.FOV * 2)
-    fov.BackgroundTransparency = 1
-    fov.BorderSizePixel        = 0
-    fov.Active                 = false
-    fov.Visible                = Lock.ShowFOV
-    fov.Parent                 = gui
-    Lock.Fov = fov
-
-    local fovCorner = Instance.new("UICorner")
-    fovCorner.CornerRadius = UDim.new(1, 0)
-    fovCorner.Parent       = fov
-
-    local fovStroke = Instance.new("UIStroke")
-    fovStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    fovStroke.Thickness       = 1.5
-    fovStroke.Transparency    = 0.5
-    fovStroke.Color           = Color3.fromRGB(255, 255, 255)
-    fovStroke.Parent          = fov
-
-    -- Círculo do FOV da Bala Mágica (vermelho). Também não pega toque.
-    local mfov = Instance.new("Frame")
-    mfov.Name                   = "MagicFOV"
-    mfov.AnchorPoint            = Vector2.new(0.5, 0.5)
-    mfov.Position               = UDim2.fromScale(0.5, 0.5)
-    mfov.Size                   = UDim2.fromOffset(Magic.FOV * 2, Magic.FOV * 2)
-    mfov.BackgroundTransparency = 1
-    mfov.BorderSizePixel        = 0
-    mfov.Active                 = false
-    mfov.Visible                = Magic.Enabled and Magic.ShowFOV
-    mfov.Parent                 = gui
-    Lock.MagicFov = mfov
-
-    local mfovCorner = Instance.new("UICorner")
-    mfovCorner.CornerRadius = UDim.new(1, 0)
-    mfovCorner.Parent       = mfov
-
-    local mfovStroke = Instance.new("UIStroke")
-    mfovStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    mfovStroke.Thickness       = 1.5
-    mfovStroke.Transparency    = 0.4
-    mfovStroke.Color           = Color3.fromRGB(255, 80, 80)
-    mfovStroke.Parent          = mfov
 
     -- Botão: quadrado arredondado escuro. A borda muda de cor ao travar.
     -- (âncora no centro: o "clique" encolhe a partir do meio)
@@ -1680,375 +1585,6 @@ RunService:BindToRenderStep(LOCK_STEP_NAME, Enum.RenderPriority.Last.Value, func
     end
 end)
 
---------------------------------------------------------------------
--- Bala Mágica (Magic Bullet)
---------------------------------------------------------------------
--- Os tiros do jogo vão direto no inimigo escolhido (o mais perto da mira,
--- dentro do FOV da Bala Mágica). Funciona nos jogos em que a arma atira por
--- Raycast / FindPartOnRay / raio da câmera (ScreenPointToRay).
--- * Só mexe em raio LONGO que sai de perto da sua câmera ou do seu
---   personagem (tiro). Chão, pés, câmera e as chamadas deste script ficam
---   de fora.
--- * Through Walls: o raio só enxerga o alvo, então atravessa parede
---   (depende do servidor do jogo aceitar o acerto).
--- * Hit Chance: chance (%) de cada tiro ser redirecionado.
-local MAGIC_MIN_LEN    = 40 -- raios menores que isso (studs) não são tiro
-local MAGIC_ORIGIN_MAX = 30 -- o raio tem que sair a no máximo isso de você
-
-local function magicSupported()
-    return type(hookmetamethod) == "function"
-        and type(getnamecallmethod) == "function"
-        and type(checkcaller) == "function"
-end
-
--- O raio sai de perto de você? (sem chamar nada do jogo aqui dentro: um
--- namecall dentro do hook bagunçaria a chamada original)
-local function magicShotOrigin(origin)
-    local cam = Workspace.CurrentCamera
-    if cam and (origin - cam.CFrame.Position).Magnitude <= MAGIC_ORIGIN_MAX then
-        return true
-    end
-    local root = Rig.Root
-    return root ~= nil and (origin - root.Position).Magnitude <= MAGIC_ORIGIN_MAX
-end
-
-local function redirectedRay(ray, part)
-    return Ray.new(ray.Origin, (part.Position - ray.Origin).Unit * ray.Direction.Magnitude)
-end
-
--- Lógica do hook (trocada a cada execução; o hook em si é instalado uma vez)
-MH.Handler = function(old, method, self, ...)
-    -- Remote Log (debug): só GUARDA o que o jogo manda pro servidor. O texto é
-    -- montado fora do hook (aqui dentro não pode chamar nada do jogo)
-    if MH.Log and (method == "FireServer" or method == "InvokeServer") and not checkcaller() then
-        local now  = os.clock()
-        local last = MH.LogSeen[self]
-        local q    = MH.LogQueue
-        if (not last or now - last > 0.25) and #q < 40 then
-            MH.LogSeen[self] = now
-            q[#q + 1] = { Remote = self, Method = method, Args = table.pack(...) }
-        end
-    end
-
-    local part = MH.Part
-    if not Magic.Enabled or not part or not MH.Roll or not part.Parent then
-        return old(self, ...)
-    end
-
-    -- chamadas do próprio script (ex.: Wall Check) passam direto
-    if checkcaller() then
-        return old(self, ...)
-    end
-
-    if self == Workspace then
-        if method == "Raycast" then
-            local origin, direction = ...
-            if typeof(origin) == "Vector3" and typeof(direction) == "Vector3"
-                and direction.Magnitude >= MAGIC_MIN_LEN and magicShotOrigin(origin) then
-                local args = table.pack(...)
-                args[2] = (part.Position - origin).Unit * direction.Magnitude
-                if Magic.Walls and MH.Char then
-                    local params = RaycastParams.new()
-                    params.FilterType = Enum.RaycastFilterType.Include
-                    params.FilterDescendantsInstances = { MH.Char }
-                    args[3] = params
-                    args.n = max(args.n, 3)
-                end
-                if type(setnamecallmethod) == "function" then
-                    setnamecallmethod(method)
-                end
-                return old(self, table.unpack(args, 1, args.n))
-            end
-
-        elseif method == "FindPartOnRay"
-            or method == "FindPartOnRayWithIgnoreList"
-            or method == "FindPartOnRayWithWhitelist" then
-            local ray = ...
-            if typeof(ray) == "Ray" and ray.Direction.Magnitude >= MAGIC_MIN_LEN
-                and magicShotOrigin(ray.Origin) then
-                local args = table.pack(...)
-                args[1] = redirectedRay(ray, part)
-                if Magic.Walls and method == "FindPartOnRayWithWhitelist" and MH.Char then
-                    args[2] = { MH.Char }
-                    args.n = max(args.n, 2)
-                end
-                if type(setnamecallmethod) == "function" then
-                    setnamecallmethod(method)
-                end
-                return old(self, table.unpack(args, 1, args.n))
-            end
-        end
-
-    elseif method == "ViewportPointToRay" or method == "ScreenPointToRay" then
-        if self == Workspace.CurrentCamera then
-            local ray = old(self, ...)
-            if typeof(ray) == "Ray" then
-                return redirectedRay(ray, part)
-            end
-            return ray
-        end
-    end
-
-    return old(self, ...)
-end
-
--- Instala o hook uma vez só (fica no env). Retorna true se está instalado.
-local function installMagicHook()
-    if MH.Installed then
-        return true
-    end
-    if not magicSupported() then
-        return false
-    end
-
-    local wrap = type(newcclosure) == "function" and newcclosure or function(f) return f end
-
-    local ok = pcall(function()
-        local old
-        old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
-            -- desligado: passa direto (quase não gasta nada)
-            if not MH.On then
-                return old(self, ...)
-            end
-            local method  = getnamecallmethod()
-            local handler = MH.Handler
-            if handler then
-                return handler(old, method, self, ...)
-            end
-            return old(self, ...)
-        end))
-    end)
-
-    if ok then
-        MH.Installed = true
-    else
-        warnOnce("Magic Bullet", "não consegui instalar o hook (hookmetamethod falhou)")
-    end
-    return ok
-end
-
-local MagicToggle = nil -- o toggle da interface (criado lá embaixo)
-local LogToggle   = nil
-
--- O hook só trabalha quando a Bala Mágica ou o Remote Log está ligado
-local function refreshHook()
-    MH.On = Magic.Enabled or MH.Log == true
-end
-
-local function setMagic(state)
-    state = state and true or false
-
-    if state and not installMagicHook() then
-        Magic.Enabled = false
-        refreshHook()
-        MH.Part, MH.Char, MH.Plr = nil, nil, nil
-        setFovCircle()
-        notify("Seu executor não suporta a Bala Mágica (precisa de hookmetamethod, getnamecallmethod e checkcaller).", "x", 5)
-        if MagicToggle then
-            pcall(function()
-                MagicToggle:Set(false)
-            end)
-        end
-        return
-    end
-
-    Magic.Enabled = state
-    refreshHook()
-    if not state then
-        MH.Part, MH.Char, MH.Plr = nil, nil, nil
-    end
-    setFovCircle()
-end
-
---------------------------------------------------------------------
--- Remote Log (debug): ajuda a adaptar a Bala Mágica ao jogo
---------------------------------------------------------------------
-local RemoteLines = {}
-
-local function setRemoteLog(state)
-    state = state and true or false
-
-    if state and not installMagicHook() then
-        MH.Log = false
-        refreshHook()
-        notify("Seu executor não suporta o Remote Log (precisa de hookmetamethod, getnamecallmethod e checkcaller).", "x", 5)
-        if LogToggle then
-            pcall(function()
-                LogToggle:Set(false)
-            end)
-        end
-        return
-    end
-
-    MH.Log = state
-    refreshHook()
-    if state then
-        notify("Remote Log ligado: atire/ataque algumas vezes e toque em Copy Remote Log.", "info", 4)
-    end
-end
-
-local function fmtArg(v)
-    local t = typeof(v)
-    if t == "string" then
-        return string.format("%q", string.sub(v, 1, 40))
-    elseif t == "number" then
-        return tostring(floor(v * 100 + 0.5) / 100)
-    elseif t == "boolean" or t == "nil" then
-        return tostring(v)
-    elseif t == "Instance" then
-        return "Instance(" .. v.ClassName .. ":" .. v.Name .. ")"
-    elseif t == "Vector3" or t == "Vector2" or t == "CFrame" or t == "Color3" then
-        return t .. "(" .. tostring(v) .. ")"
-    elseif t == "table" then
-        local n = 0
-        for _ in pairs(v) do
-            n = n + 1
-        end
-        return "table(" .. n .. ")"
-    end
-    return t
-end
-
-local function fmtRemote(entry)
-    local path = "?"
-    pcall(function()
-        path = entry.Remote:GetFullName()
-    end)
-    local parts = {}
-    for i = 1, math.min(entry.Args.n, 6) do
-        parts[i] = fmtArg(entry.Args[i])
-    end
-    return string.format("%s [%s] (%s)", path, entry.Method, table.concat(parts, ", "))
-end
-
--- Passa o que o hook guardou para texto (fora do hook, a 4x por segundo)
-local flushClock, lastNote = 0, 0
-
-connect(RunService.Heartbeat, function()
-    if not MH.Log then
-        return
-    end
-    local now = os.clock()
-    if now - flushClock < 0.25 then
-        return
-    end
-    flushClock = now
-
-    local q = MH.LogQueue
-    if #q == 0 then
-        return
-    end
-    MH.LogQueue = {}
-
-    local lastLine = nil
-    for i = 1, math.min(#q, 8) do
-        local ok, line = pcall(fmtRemote, q[i])
-        if ok then
-            lastLine = line
-            print("[MVS Duels][Remote] " .. line)
-            table.insert(RemoteLines, line)
-            if #RemoteLines > 40 then
-                table.remove(RemoteLines, 1)
-            end
-        end
-    end
-
-    -- uma notificação por segundo (dá pra ler no celular)
-    if lastLine and now - lastNote >= 1 then
-        lastNote = now
-        notify(string.sub(lastLine, 1, 90), "info", 2)
-    end
-end)
-
--- Resumo do jogo: ajuda a acertar o Team Check e a arma
-local function infoHeader()
-    local lines = { "PlaceId: " .. tostring(game.PlaceId) }
-
-    local myTeam = LocalPlayer.Team
-    lines[#lines + 1] = "Meu time: " .. (myTeam and myTeam.Name or "nenhum")
-
-    local tools = {}
-    for _, holder in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChildOfClass("Backpack") }) do
-        if holder then
-            for _, child in ipairs(holder:GetChildren()) do
-                if child:IsA("Tool") then
-                    table.insert(tools, child.Name)
-                end
-            end
-        end
-    end
-    lines[#lines + 1] = "Minhas armas: " .. (#tools > 0 and table.concat(tools, ", ") or "nenhuma")
-
-    local others = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and #others < 12 then
-            table.insert(others, plr.Name .. "=" .. (plr.Team and plr.Team.Name or "sem time"))
-        end
-    end
-    lines[#lines + 1] = "Outros: " .. (#others > 0 and table.concat(others, ", ") or "ninguém")
-
-    return table.concat(lines, "\n")
-end
-
-local function copyRemoteLog()
-    if #RemoteLines == 0 then
-        notify("O log está vazio. Ligue o Remote Log e dê alguns tiros/ataques.", "info", 4)
-        return
-    end
-
-    local text = infoHeader() .. "\n\n" .. table.concat(RemoteLines, "\n")
-
-    if type(setclipboard) == "function" then
-        local ok = pcall(setclipboard, text)
-        if ok then
-            notify("Log copiado! Cole no chat.", "check", 3)
-            return
-        end
-    end
-
-    print(text)
-    notify("Seu executor não copia pro clipboard: o log foi impresso no console.", "info", 5)
-end
-
--- Escolhe o alvo da Bala Mágica (30 vezes por segundo, não a cada tiro)
-local magicClock, rollClock = 0, 0
-
-connect(RunService.Heartbeat, function()
-    if not Magic.Enabled then
-        return
-    end
-
-    local now = os.clock()
-    if now - magicClock < 0.03 then
-        return
-    end
-    magicClock = now
-
-    local ok, err = pcall(function()
-        local cam   = Workspace.CurrentCamera
-        local myHum = getRig() -- também mantém o Rig.Root em dia para o hook
-
-        -- você morreu (ou sem câmera): nada de redirecionar tiro
-        if not cam or not myHum or myHum.Health <= 0 then
-            MH.Plr, MH.Part, MH.Char = nil, nil, nil
-            return
-        end
-
-        -- Hit Chance: sorteia a cada 0,15 s (um tiro faz vários raios)
-        if now - rollClock >= 0.15 then
-            rollClock = now
-            MH.Roll = math.random(1, 100) <= Magic.HitChance
-        end
-
-        local wallCheck = Lock.WallCheck and not Magic.Walls
-        local plr, part, char = pickTarget(cam, Magic.FOV, "Closest To Crosshair", wallCheck, Magic.Part)
-        MH.Plr, MH.Part, MH.Char = plr, part, char
-    end)
-    if not ok then
-        warnOnce("Magic Bullet", err)
-    end
-end)
-
 buildLockButton()
 
 --------------------------------------------------------------------
@@ -2114,14 +1650,6 @@ local function Cleanup()
     -- ESP
     ESP.Name, ESP.Distance, ESP.Health, ESP.Box, ESP.Highlight = false, false, false, false, false
 
-    -- Bala Mágica: desliga (o hook continua no jogo, mas passa direto)
-    Magic.Enabled = false
-    MH.On         = false
-    MH.Log        = false
-    MH.LogQueue   = {}
-    MH.Handler    = nil
-    MH.Part, MH.Char, MH.Plr = nil, nil, nil
-
     for _, conn in ipairs(Connections) do
         pcall(function()
             conn:Disconnect()
@@ -2139,8 +1667,7 @@ local function Cleanup()
         pcall(function()
             Lock.Gui:Destroy()
         end)
-        Lock.Gui, Lock.Button, Lock.Stroke, Lock.Dot, Lock.Fov = nil, nil, nil, nil, nil
-        Lock.MagicFov = nil
+        Lock.Gui, Lock.Button, Lock.Stroke, Lock.Dot = nil, nil, nil, nil
         Lock.Label, Lock.Scale, Lock.Parts = nil, nil, {}
     end
 
@@ -2251,7 +1778,7 @@ MovementSection:Slider({
     end,
 })
 
--- Aba 2: Aimbot (Aimbot + Alvo + Mira + Botão + Bala Mágica + Settings) -----
+-- Aba 2: Aimbot (Aimbot + Alvo + Mira + Botão + Settings) -----
 local AimTab = Window:Tab({
     Title = "Aimbot",
     Icon  = "crosshair",
@@ -2261,7 +1788,7 @@ local AimbotSection = newSection(AimTab, "Aimbot", "crosshair")
 
 AimbotSection:Toggle({
     Title = "Aimbot",
-    Desc  = "Mira sozinho no inimigo mais perto da mira, sem apertar o botão LOCK ON. Usa o Team Check, Wall Check, FOV e Smoothness das seções Alvo e Mira",
+    Desc  = "Mira sozinho no inimigo mais perto da mira, sem apertar o botão LOCK ON. Usa o Team Check, Wall Check e Smoothness das seções Alvo e Mira",
     Flag  = "Aim_Always",
     Value = false,
     Callback = function(state)
@@ -2371,31 +1898,6 @@ AimSection:Slider({
 })
 
 AimSection:Slider({
-    Title = "FOV",
-    Desc  = "Raio do círculo em volta da mira: só trava em quem estiver dentro dele",
-    Flag  = "Lock_FOV",
-    Step  = 10,
-    Value = { Min = 50, Max = 800, Default = 220 },
-    Callback = function(value)
-        Lock.FOV = clamp(value, 50, 800)
-        setFovCircle()
-        queueSave()
-    end,
-})
-
-AimSection:Toggle({
-    Title = "Show FOV Circle",
-    Desc  = "Mostra o círculo do FOV na tela",
-    Flag  = "Lock_ShowFOV",
-    Value = true,
-    Callback = function(state)
-        Lock.ShowFOV = state
-        setFovCircle()
-        queueSave()
-    end,
-})
-
-AimSection:Slider({
     Title = "Smoothness",
     Desc  = "0 = trava seco, sem delay. Quanto maior, mais suave a câmera vai até o alvo",
     Flag  = "Lock_Smooth",
@@ -2403,17 +1905,6 @@ AimSection:Slider({
     Value = { Min = 0, Max = 95, Default = 0 },
     Callback = function(value)
         Lock.Smooth = clamp(value, 0, 95)
-        queueSave()
-    end,
-})
-
-AimSection:Toggle({
-    Title = "Release Outside FOV",
-    Desc  = "Se o inimigo sair do círculo do FOV, a mira solta ele e para de puxar (funciona junto com o Smoothness)",
-    Flag  = "Lock_ReleaseOutFOV",
-    Value = true,
-    Callback = function(state)
-        Lock.ReleaseOutFOV = state
         queueSave()
     end,
 })
@@ -2484,103 +1975,6 @@ ButtonSection:Dropdown({
             Lock.Key = name
         end
         queueSave()
-    end,
-})
-
-local MagicSection = newSection(AimTab, "Magic Bullet (Bala Mágica)", "wand-sparkles")
-
-MagicToggle = MagicSection:Toggle({
-    Title = "Magic Bullet",
-    Desc  = "Seus tiros vão direto no inimigo mais perto da mira (dentro do círculo vermelho). Só atira em inimigo: usa o Team Check, o Ignore Spawn Shield e o Max Distance (seções Alvo e Mira)",
-    Flag  = "Magic_On",
-    Value = false,
-    Callback = function(state)
-        setMagic(state)
-        queueSave()
-    end,
-})
-
-MagicSection:Toggle({
-    Title = "Through Walls",
-    Desc  = "O tiro atravessa parede e acerta o alvo. Só funciona nos jogos em que o servidor aceita o acerto",
-    Flag  = "Magic_Walls",
-    Value = false,
-    Callback = function(state)
-        Magic.Walls = state
-        queueSave()
-    end,
-})
-
-MagicSection:Dropdown({
-    Title  = "Hit Part",
-    Desc   = "Onde o tiro acerta",
-    Flag   = "Magic_Part",
-    Values = { "Head", "Body" },
-    Value  = "Head",
-    Callback = function(option)
-        local name = optionName(option)
-        if name == "Head" or name == "Body" then
-            Magic.Part = name
-        end
-        queueSave()
-    end,
-})
-
-MagicSection:Slider({
-    Title = "Hit Chance",
-    Desc  = "Chance (%) de cada tiro ser redirecionado",
-    Flag  = "Magic_HitChance",
-    Step  = 5,
-    Value = { Min = 5, Max = 100, Default = 100 },
-    Callback = function(value)
-        Magic.HitChance = clamp(value, 1, 100)
-        queueSave()
-    end,
-})
-
-MagicSection:Slider({
-    Title = "Magic FOV",
-    Desc  = "Raio do círculo vermelho: só redireciona o tiro pra quem estiver dentro dele",
-    Flag  = "Magic_FOV",
-    Step  = 10,
-    Value = { Min = 50, Max = 1000, Default = 300 },
-    Callback = function(value)
-        Magic.FOV = clamp(value, 50, 1000)
-        setFovCircle()
-        queueSave()
-    end,
-})
-
-MagicSection:Toggle({
-    Title = "Show Magic FOV",
-    Desc  = "Mostra o círculo vermelho da Bala Mágica na tela",
-    Flag  = "Magic_ShowFOV",
-    Value = true,
-    Callback = function(state)
-        Magic.ShowFOV = state
-        setFovCircle()
-        queueSave()
-    end,
-})
-
-local DebugSection = newSection(AimTab, "Debug (adaptar ao jogo)", "bug", false)
-
--- (sem Flag de propósito: o Remote Log sempre começa desligado)
-LogToggle = DebugSection:Toggle({
-    Title = "Remote Log",
-    Desc  = "Anota o que o jogo manda pro servidor quando você atira/ataca. Ligue, dê alguns tiros e toque em Copy Remote Log",
-    Value = false,
-    Callback = function(state)
-        setRemoteLog(state)
-    end,
-})
-
-DebugSection:Button({
-    Title = "Copy Remote Log",
-    Desc  = "Copia o log (com seu time, suas armas e os times dos outros) pra você colar no chat",
-    Icon  = "copy",
-    Callback = function()
-        copyRemoteLog()
     end,
 })
 
@@ -2766,8 +2160,7 @@ end
 -- A partir daqui, qualquer mudança dispara o auto-save
 Ready = true
 
--- Garante que o círculo do FOV e o botão reflitam a config carregada
-setFovCircle()
+-- Garante que o botão reflita a config carregada
 if Lock.Button then
     Lock.Button.Size = UDim2.fromOffset(Lock.BtnSize, Lock.BtnSize)
     setLockPos(Lock.PosX, Lock.PosY)
