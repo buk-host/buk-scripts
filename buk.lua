@@ -1,12 +1,12 @@
 --[[
-    Buk  |  v1.0
-    Sem nome ainda)
+    MVS Duels  |  v5.3
+    Feito pra: Assassinos vs. Xerifes DUELS (Murderers VS Sheriffs DUELS)
     UI  : WindUI
     Abas: Main (WalkSpeed) | Aimbot (Lock On + Settings) | ESP
     Menu: botão flutuante "MVS Duels" (toque para abrir/fechar)
 ]]
 
-local VERSION = "1.0"
+local VERSION = "5.3"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -241,7 +241,8 @@ end
 --   (centro da tela).
 -- * Só trava em INIMIGOS (Team Check). Não trava em quem está atrás de
 --   parede nem em quem está com escudo de spawn.
--- * Matou o alvo: ele já pega o próximo inimigo.
+-- * Perdeu o alvo (morreu, saiu da tela, parede etc.): o lock desliga.
+--   Não troca sozinho de alvo; ligue de novo pra travar em outro.
 -- * Nenhum clique ou tecla virtual é enviado.
 local Lock = {
     Enabled      = false,                  -- botão/tecla ligado
@@ -899,12 +900,6 @@ local function setTarget(plr)
     updateLockButton()
 end
 
-local function clearTarget()
-    Lock.Target = nil
-    hideLockDot()
-    updateLockButton()
-end
-
 local function setLockEnabled(state)
     state = state and true or false
     if Lock.Enabled == state then
@@ -1293,7 +1288,7 @@ local function lockStep(dt)
     -- você morreu (ou sem câmera): solta o alvo e espera o respawn
     if not cam or not myHum or myHum.Health <= 0 then
         if Lock.Target then
-            clearTarget()
+            setLockEnabled(false)
         end
         return
     end
@@ -1304,11 +1299,11 @@ local function lockStep(dt)
     -- 1) o alvo atual ainda vale?
     local plr = Lock.Target
     if plr and not targetStillValid(plr, camPos, now) then
-        clearTarget()
-        plr = nil
+        setLockEnabled(false) -- perdeu o alvo: desliga em vez de trocar
+        return
     end
 
-    -- 2) sem alvo: procura o próximo inimigo (a cada 0,05 s)
+    -- 2) ainda sem alvo: procura o primeiro inimigo (a cada 0,05 s)
     if not plr then
         if now - Lock.LastPick < 0.05 then
             return
@@ -1559,7 +1554,7 @@ TargetSection:Toggle({
     Callback = function(state)
         Lock.TeamCheck = state
         if Lock.Target and not isEnemy(Lock.Target) then
-            clearTarget()
+            setLockEnabled(false)
         end
         queueSave()
     end,
