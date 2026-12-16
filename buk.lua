@@ -315,18 +315,14 @@ local function isEnemy(plr, teamCheck)
 end
 
 --------------------------------------------------------------------
--- ESP (Name / Distance / Health / Box usam a Drawing API; Highlight usa o do Roblox)
+-- ESP (Name / Health usam a Drawing API)
 --------------------------------------------------------------------
 local ESP = {
     Name         = false,
     Health       = false,
-    Box          = false,
-    Highlight    = false,
     TeamCheck    = true,
-    Distance     = false,
     MaxDistance  = 400,
     Color        = Color3.fromRGB(255, 255, 255),
-    HLAlpha      = 0.65, -- transparência do preenchimento do Highlight
     Objects      = {},
     Active       = false,
 }
@@ -339,25 +335,16 @@ local GREEN = Color3.fromRGB(0, 255, 0)
 local RED   = Color3.fromRGB(255, 0, 0)
 
 -- Cada "slot" é um desenho. Só é criado quando o recurso está ligado.
--- O 3º valor (true) indica que o desenho usa a cor escolhida no ESP.
+-- O 3º valor (true) indica que o desenho usa a cor do ESP.
 local SLOT_SPEC = {
     Name       = { "Text", { Size = 14, Font = 2, Center = true, Outline = true, Color = WHITE }, true },
     HealthBack = { "Line", { Thickness = 4, Color = BLACK } },
     Health     = { "Line", { Thickness = 2, Color = GREEN } },
 }
 
-local CORNER_SLOTS = {}
-for i = 1, 8 do
-    local slot = "Corner" .. i
-    CORNER_SLOTS[i] = slot
-    SLOT_SPEC[slot] = { "Line", { Thickness = 2 }, true }
-end
-
 local FEATURE_SLOTS = {
     Name     = { "Name" },
-    Distance = { "Name" },
     Health = { "HealthBack", "Health" },
-    Box    = CORNER_SLOTS,
 }
 
 local function newDrawing(class, props)
@@ -482,18 +469,6 @@ local function clearESP()
     end
 end
 
-local function applyESPColor()
-    for _, obj in pairs(ESP.Objects) do
-        for slot, d in pairs(obj.D) do
-            if SLOT_SPEC[slot][3] then
-                pcall(function()
-                    d.Color = ESP.Color
-                end)
-            end
-        end
-    end
-end
-
 local function v2(x, y)
     return Vector2.new(floor(x), floor(y))
 end
@@ -580,19 +555,14 @@ local function updateObject(plr, obj, camera, origin, viewport)
     local width   = height * 0.55
     local centerX = (top.X + bot.X) / 2
     local left    = centerX - width / 2
-    local right   = centerX + width / 2
 
-    -- Esp Name (só o apelido; sem apelido, mostra o user) + Esp Distance
+    -- Esp Name (só o apelido; sem apelido, mostra o user)
     local label = ""
     if ESP.Name then
         label = plr.DisplayName
         if not label or label == "" then
             label = plr.Name
         end
-    end
-    if ESP.Distance then
-        local meters = "[" .. floor(dist) .. "m]"
-        label = (label ~= "") and (label .. " " .. meters) or meters
     end
 
     local nameD = setVis(obj, "Name", label ~= "")
@@ -614,31 +584,10 @@ local function updateObject(plr, obj, camera, origin, viewport)
         setLine(bar, barX, botY, barX, botY - height * pct)
         bar.Color = RED:Lerp(GREEN, pct)
     end
-
-    -- Esp Box Corner (apenas os cantos da caixa)
-    local c = {}
-    for i = 1, 8 do
-        c[i] = setVis(obj, CORNER_SLOTS[i], ESP.Box)
-    end
-    if c[1] then
-        local len = max(width * 0.3, 3)
-        -- topo esquerdo
-        setLine(c[1], left,  topY, left + len,  topY)
-        setLine(c[2], left,  topY, left,        topY + len)
-        -- topo direito
-        setLine(c[3], right, topY, right - len, topY)
-        setLine(c[4], right, topY, right,       topY + len)
-        -- base esquerda
-        setLine(c[5], left,  botY, left + len,  botY)
-        setLine(c[6], left,  botY, left,        botY - len)
-        -- base direita
-        setLine(c[7], right, botY, right - len, botY)
-        setLine(c[8], right, botY, right,       botY - len)
-    end
 end
 
 local function renderESP()
-    local anyOn = ESP.Name or ESP.Distance or ESP.Health or ESP.Box
+    local anyOn = ESP.Name or ESP.Health
 
     -- Tudo desligado: remove os desenhos e não gasta nada
     if not anyOn then
@@ -686,7 +635,7 @@ if HAS_DRAWING then
         warnOnce("ESP", err)
         if espErrors >= 10 then
             espErrors = 0
-            ESP.Name, ESP.Distance, ESP.Health, ESP.Box = false, false, false, false
+            ESP.Name, ESP.Health = false, false
             pcall(clearESP)
             notify("O ESP foi desativado por causa de um erro (veja o console).", "x", 5)
         end
@@ -695,167 +644,10 @@ if HAS_DRAWING then
     connect(Players.PlayerRemoving, removeObject)
 end
 
---------------------------------------------------------------------
--- Esp Highlight (funciona mesmo sem a Drawing API)
---------------------------------------------------------------------
-local Highlight = { Folder = nil, Items = {}, Last = 0 }
-
-local function mountHighlightFolder(folder)
-    local parents = {}
-    if type(gethui) == "function" then
-        local ok, hui = pcall(gethui)
-        if ok and hui then
-            table.insert(parents, hui)
-        end
-    end
-    table.insert(parents, game:GetService("CoreGui"))
-    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if pg then
-        table.insert(parents, pg)
-    end
-
-    for _, parent in ipairs(parents) do
-        local ok = pcall(function()
-            folder.Parent = parent
-        end)
-        if ok and folder.Parent == parent then
-            return true
-        end
-    end
-    return false
-end
-
-local function getHighlightFolder()
-    if Highlight.Folder and Highlight.Folder.Parent then
-        return Highlight.Folder
-    end
-    local folder = Instance.new("Folder")
-    folder.Name = "TSBBU_Highlight"
-    if not mountHighlightFolder(folder) then
-        folder:Destroy()
-        return nil
-    end
-    Highlight.Folder = folder
-    return folder
-end
-
-local function removeHighlight(plr)
-    local hl = Highlight.Items[plr]
-    if hl then
-        Highlight.Items[plr] = nil
-        pcall(function()
-            hl:Destroy()
-        end)
-    end
-end
-
-local function clearHighlight()
-    for plr in pairs(Highlight.Items) do
-        removeHighlight(plr)
-    end
-    if Highlight.Folder then
-        pcall(function()
-            Highlight.Folder:Destroy()
-        end)
-        Highlight.Folder = nil
-    end
-end
-
-local function applyHighlightColor()
-    for _, hl in pairs(Highlight.Items) do
-        pcall(function()
-            hl.FillColor    = ESP.Color
-            hl.OutlineColor = ESP.Color
-        end)
-    end
-end
-
-local function applyHighlightAlpha()
-    for _, hl in pairs(Highlight.Items) do
-        pcall(function()
-            hl.FillTransparency = ESP.HLAlpha
-        end)
-    end
-end
-
-local function updateHighlight()
-    if not ESP.Highlight then
-        if next(Highlight.Items) ~= nil or Highlight.Folder then
-            clearHighlight()
-        end
-        return
-    end
-
-    local folder = getHighlightFolder()
-    if not folder then
-        return
-    end
-
-    local _, myRoot = getRig()
-    local camera = Workspace.CurrentCamera
-    local origin = myRoot and myRoot.Position
-        or (camera and camera.CFrame.Position)
-        or Vector3.new(0, 0, 0)
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local char = plr.Character
-            local hum  = char and char:FindFirstChildOfClass("Humanoid")
-            local root = char and char:FindFirstChild("HumanoidRootPart")
-
-            local show = hum ~= nil and root ~= nil and hum.Health > 0
-                and (origin - root.Position).Magnitude <= ESP.MaxDistance
-            if show and not isEnemy(plr, ESP.TeamCheck) then
-                show = false
-            end
-
-            if show then
-                local hl = Highlight.Items[plr]
-                if not hl or not hl.Parent then
-                    hl = Instance.new("Highlight")
-                    hl.Name                = "Highlight"
-                    hl.FillColor           = ESP.Color
-                    hl.FillTransparency    = ESP.HLAlpha
-                    hl.OutlineColor        = ESP.Color
-                    hl.OutlineTransparency = 0
-                    hl.DepthMode           = Enum.HighlightDepthMode.AlwaysOnTop
-                    hl.Parent              = folder
-                    Highlight.Items[plr]       = hl
-                end
-                if hl.Adornee ~= char then
-                    hl.Adornee = char
-                end
-            else
-                removeHighlight(plr)
-            end
-        end
-    end
-end
-
-loop(RunService.Heartbeat, "Highlight", function()
-    local now = os.clock()
-    if now - Highlight.Last < 0.2 then
-        return
-    end
-    Highlight.Last = now
-    updateHighlight()
-end)
-
-connect(Players.PlayerRemoving, removeHighlight)
-
 local drawingWarned = false
 
 local function setESP(key, state)
     state = state and true or false
-
-    -- O Highlight é do próprio Roblox, então não depende da Drawing API
-    if key == "Highlight" then
-        ESP.Highlight = state
-        if not state then
-            clearHighlight()
-        end
-        return
-    end
 
     if state and not HAS_DRAWING then
         if not drawingWarned then
@@ -1625,7 +1417,7 @@ local function Cleanup()
     pcall(restoreWalkSpeed)
 
     -- ESP
-    ESP.Name, ESP.Distance, ESP.Health, ESP.Box, ESP.Highlight = false, false, false, false, false
+    ESP.Name, ESP.Health = false, false
 
     for _, conn in ipairs(Connections) do
         pcall(function()
@@ -1635,7 +1427,6 @@ local function Cleanup()
     table.clear(Connections)
 
     pcall(clearESP)
-    pcall(clearHighlight)
 
     pcall(function()
         RunService:UnbindFromRenderStep(LOCK_STEP_NAME)
@@ -1941,88 +1732,11 @@ EspSection:Toggle({
 })
 
 EspSection:Toggle({
-    Title = "Esp Distance",
-    Flag  = "Esp_Distance",
-    Value = false,
-    Callback = function(state)
-        setESP("Distance", state)
-        queueSave()
-    end,
-})
-
-EspSection:Toggle({
     Title = "Esp Health",
     Flag  = "Esp_Health",
     Value = false,
     Callback = function(state)
         setESP("Health", state)
-        queueSave()
-    end,
-})
-
-EspSection:Toggle({
-    Title = "Esp Highlight",
-    Flag  = "Esp_Highlight",
-    Value = false,
-    Callback = function(state)
-        setESP("Highlight", state)
-        queueSave()
-    end,
-})
-
-EspSection:Toggle({
-    Title = "Esp Box Corner",
-    Flag  = "Esp_BoxCorner",
-    Value = false,
-    Callback = function(state)
-        setESP("Box", state)
-        queueSave()
-    end,
-})
-
-local EspOptionsSection = newSection(EspTab, "ESP Options", "sliders-horizontal")
-
-EspOptionsSection:Toggle({
-    Title = "Team Check",
-    Flag  = "Esp_TeamCheck",
-    Value = true,
-    Callback = function(state)
-        ESP.TeamCheck = state
-        queueSave()
-    end,
-})
-
-EspOptionsSection:Slider({
-    Title = "Max Distance",
-    Flag  = "Esp_MaxDistance",
-    Step  = 50,
-    Value = { Min = 100, Max = 5000, Default = 400 },
-    Callback = function(value)
-        ESP.MaxDistance = value
-        queueSave()
-    end,
-})
-
-EspOptionsSection:Colorpicker({
-    Title   = "Esp Color",
-    Flag    = "Esp_Color",
-    Default = Color3.fromRGB(255, 255, 255),
-    Callback = function(color)
-        ESP.Color = color
-        applyESPColor()
-        applyHighlightColor()
-        queueSave()
-    end,
-})
-
-EspOptionsSection:Slider({
-    Title = "Highlight Transparency",
-    Flag  = "Esp_HighlightTransparency",
-    Step  = 5,
-    Value = { Min = 0, Max = 100, Default = 65 },
-    Callback = function(value)
-        ESP.HLAlpha = clamp(value, 0, 100) / 100
-        applyHighlightAlpha()
         queueSave()
     end,
 })
