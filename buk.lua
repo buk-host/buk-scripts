@@ -241,7 +241,7 @@ end
 --   (centro da tela).
 -- * Só trava em INIMIGOS (Team Check). Não trava em quem está atrás de
 --   parede nem em quem está com escudo de spawn.
--- * Matou o alvo: ele já pega o próximo inimigo.
+-- * Perdeu o alvo: o lock desliga (não troca sozinho para outro).
 -- * Nenhum clique ou tecla virtual é enviado.
 local Lock = {
     Enabled      = false,                  -- botão/tecla ligado
@@ -1293,7 +1293,7 @@ local function lockStep(dt)
     -- você morreu (ou sem câmera): solta o alvo e espera o respawn
     if not cam or not myHum or myHum.Health <= 0 then
         if Lock.Target then
-            clearTarget()
+            setLockEnabled(false)
         end
         return
     end
@@ -1304,11 +1304,11 @@ local function lockStep(dt)
     -- 1) o alvo atual ainda vale?
     local plr = Lock.Target
     if plr and not targetStillValid(plr, camPos, now) then
-        clearTarget()
-        plr = nil
+        setLockEnabled(false) -- sem troca automática
+        return
     end
 
-    -- 2) sem alvo: procura o próximo inimigo (a cada 0,05 s)
+    -- 2) ainda sem o primeiro alvo: procura (a cada 0,05 s)
     if not plr then
         if now - Lock.LastPick < 0.05 then
             return
@@ -1559,7 +1559,7 @@ TargetSection:Toggle({
     Callback = function(state)
         Lock.TeamCheck = state
         if Lock.Target and not isEnemy(Lock.Target) then
-            clearTarget()
+            setLockEnabled(false)
         end
         queueSave()
     end,
