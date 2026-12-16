@@ -2,7 +2,7 @@
     MVS Duels  |  v5.3
     Feito pra: Assassinos vs. Xerifes DUELS (Murderers VS Sheriffs DUELS)
     UI  : WindUI
-    Abas: Main (WalkSpeed) | Aimbot (Aimbot + Lock On + Settings) | ESP
+    Abas: Main (WalkSpeed) | Aimbot (Lock On + Settings) | ESP
     Menu: botão flutuante "MVS Duels" (toque para abrir/fechar)
 ]]
 
@@ -240,21 +240,16 @@ end
 -- * Ligado, a câmera mira sozinha no inimigo mais perto da sua mira
 --   (centro da tela).
 -- * Só trava em INIMIGOS (Team Check). Não trava em quem está atrás de
---   parede (Wall Check) nem em quem está com escudo de spawn.
--- * Matou o alvo: com Auto Switch ele já pega o próximo inimigo.
+--   parede nem em quem está com escudo de spawn.
+-- * Matou o alvo: ele já pega o próximo inimigo.
 -- * Nenhum clique ou tecla virtual é enviado.
 local Lock = {
     Enabled      = false,                  -- botão/tecla ligado
-    Always       = false,                  -- Aimbot da aba Aimbot (sem apertar o botão)
     Target       = nil,                    -- jogador travado agora
     LastSeen     = 0,                      -- última vez que o alvo estava visível
     LastPick     = 0,                      -- última busca de alvo
-    Select       = "Closest To Crosshair", -- Closest To Crosshair | Nearest
     Part         = "Head",                 -- Head | Body
     TeamCheck    = true,
-    WallCheck    = true,
-    IgnoreShield = true,
-    AutoSwitch   = true,
     MaxDist      = 300,
     Smooth       = 0,                      -- 0..95 (0 = trava seco, sem delay)
     Predict      = 0,                      -- segundos de antecipação (0 = desligado)
@@ -273,11 +268,6 @@ local Lock = {
     PosX         = 0,
     PosY         = 0,
 }
-
--- Aimbot ligado (botão/tecla ou Aimbot sempre ligado)
-local function lockActive()
-    return Lock.Enabled or Lock.Always
-end
 
 local LOCK_POS_FILE   = "TSB_BU/LockButton.txt"
 local LOCK_POS_LEGACY = "Buk/LockButton.txt" -- versões antigas
@@ -907,7 +897,7 @@ end
 
 -- Escudo de spawn (ForceField): não vale a pena mirar
 local function shielded(char)
-    return Lock.IgnoreShield and char:FindFirstChildOfClass("ForceField") ~= nil
+    return char:FindFirstChildOfClass("ForceField") ~= nil
 end
 
 -- Tem parede entre a câmera e o alvo? (parte invisível e sem colisão não conta)
@@ -939,9 +929,9 @@ local function hasLineOfSight(part, char)
     return false
 end
 
--- Escolhe o inimigo ideal: na tela, visível (se wallCheck) e o melhor
--- pela regra selectMode. Retorna jogador, parte e personagem.
-local function pickTarget(cam, selectMode, wallCheck, partName)
+-- Escolhe o inimigo ideal: na tela, visível e o mais perto da mira.
+-- Retorna jogador, parte e personagem.
+local function pickTarget(cam, partName)
     local camPos = cam.CFrame.Position
     local vs     = cam.ViewportSize
     local cx, cy = vs.X / 2, vs.Y / 2
@@ -958,10 +948,8 @@ local function pickTarget(cam, selectMode, wallCheck, partName)
                     if onScreen then
                         local dx, dy = sp.X - cx, sp.Y - cy
                         local screenDist = math.sqrt(dx * dx + dy * dy)
-                        local score = (selectMode == "Nearest") and dist or screenDist
-                        if score < bestScore
-                            and (not wallCheck or hasLineOfSight(part, char)) then
-                            best, bestPart, bestChar, bestScore = plr, part, char, score
+                        if screenDist < bestScore and hasLineOfSight(part, char) then
+                            best, bestPart, bestChar, bestScore = plr, part, char, screenDist
                         end
                     end
                 end
@@ -972,9 +960,9 @@ local function pickTarget(cam, selectMode, wallCheck, partName)
     return best, bestPart, bestChar
 end
 
--- Alvo do Lock On / Aimbot
+-- Alvo do Lock On
 local function pickLockTarget(cam)
-    local plr = pickTarget(cam, Lock.Select, Lock.WallCheck, Lock.Part)
+    local plr = pickTarget(cam, Lock.Part)
     return plr
 end
 
@@ -1003,13 +991,11 @@ local function targetStillValid(plr, camPos, now)
         return false
     end
 
-    if Lock.WallCheck then
-        if hasLineOfSight(part, char) then
-            Lock.LastSeen = now
-        elseif now - Lock.LastSeen > 0.35 then
-            -- ficou atrás da parede por mais de 0,35s: solta
-            return false
-        end
+    if hasLineOfSight(part, char) then
+        Lock.LastSeen = now
+    elseif now - Lock.LastSeen > 0.35 then
+        -- ficou atrás da parede por mais de 0,35s: solta
+        return false
     end
 
     return true
@@ -1050,7 +1036,7 @@ local function updateLockButton()
     end
 
     local locked  = Lock.Target ~= nil
-    local waiting = lockActive() and not locked
+    local waiting = Lock.Enabled and not locked
 
     local accent, bg = LOCK_IDLE_ACCENT, LOCK_IDLE_BG
     if locked then
@@ -1150,11 +1136,8 @@ local function startLock()
     local plr = pickLockTarget(cam)
     if plr then
         setTarget(plr)
-    elseif not Lock.AutoSwitch then
-        setLockEnabled(false)
-        notify("Nenhum inimigo na mira.", "x", 2)
     end
-    -- com Auto Switch ligado, fica "BUSCANDO" até aparecer um inimigo
+    -- sem inimigo agora, fica "BUSCANDO" até aparecer um
 end
 
 local function toggleLock()
@@ -1508,7 +1491,7 @@ end)
 -- Loop do lock
 --------------------------------------------------------------------
 local function lockStep(dt)
-    if not lockActive() then
+    if not Lock.Enabled then
         return
     end
 
@@ -1529,12 +1512,7 @@ local function lockStep(dt)
     -- 1) o alvo atual ainda vale?
     local plr = Lock.Target
     if plr and not targetStillValid(plr, camPos, now) then
-        if Lock.AutoSwitch or Lock.Always then
-            clearTarget()
-        else
-            setLockEnabled(false)
-            return
-        end
+        clearTarget()
         plr = nil
     end
 
@@ -1640,7 +1618,6 @@ local function Cleanup()
     Ready = false
 
     Lock.Enabled = false
-    Lock.Always  = false
     Lock.Target  = nil
 
     -- Main: devolve a velocidade original do personagem
@@ -1754,7 +1731,6 @@ local MovementSection = newSection(MainTab, "Movement", "footprints")
 
 MovementSection:Toggle({
     Title = "WalkSpeed",
-    Desc  = "Liga a velocidade de andar escolhida no slider abaixo",
     Flag  = "Main_WalkSpeed",
     Value = false,
     Callback = function(state)
@@ -1768,7 +1744,6 @@ MovementSection:Toggle({
 
 MovementSection:Slider({
     Title = "Speed",
-    Desc  = "Velocidade de andar (16 = padrão do Roblox)",
     Flag  = "Main_Speed",
     Step  = 1,
     Value = { Min = 16, Max = 200, Default = 50 },
@@ -1778,36 +1753,16 @@ MovementSection:Slider({
     end,
 })
 
--- Aba 2: Aimbot (Aimbot + Alvo + Mira + Botão + Settings) -----
+-- Aba 2: Aimbot (Alvo + Mira + Botão + Settings) -----
 local AimTab = Window:Tab({
     Title = "Aimbot",
     Icon  = "crosshair",
-})
-
-local AimbotSection = newSection(AimTab, "Aimbot", "crosshair")
-
-AimbotSection:Toggle({
-    Title = "Aimbot",
-    Desc  = "Mira sozinho no inimigo mais perto da mira, sem apertar o botão LOCK ON. Usa o Team Check, Wall Check e Smoothness das seções Alvo e Mira",
-    Flag  = "Aim_Always",
-    Value = false,
-    Callback = function(state)
-        Lock.Always   = state
-        Lock.LastPick = 0
-        if not state and not Lock.Enabled then
-            clearTarget()
-        else
-            updateLockButton()
-        end
-        queueSave()
-    end,
 })
 
 local TargetSection = newSection(AimTab, "Alvo", "crosshair")
 
 TargetSection:Toggle({
     Title = "Team Check",
-    Desc  = "Só trava em inimigos, nunca no seu time. Se o jogo for todos contra todos e não travar em ninguém, desligue",
     Flag  = "Lock_TeamCheck",
     Value = true,
     Callback = function(state)
@@ -1819,42 +1774,8 @@ TargetSection:Toggle({
     end,
 })
 
-TargetSection:Toggle({
-    Title = "Wall Check",
-    Desc  = "Não trava em quem está atrás de parede",
-    Flag  = "Lock_WallCheck",
-    Value = true,
-    Callback = function(state)
-        Lock.WallCheck = state
-        queueSave()
-    end,
-})
-
-TargetSection:Toggle({
-    Title = "Ignore Spawn Shield",
-    Desc  = "Ignora quem acabou de nascer e está com escudo (ForceField)",
-    Flag  = "Lock_IgnoreShield",
-    Value = true,
-    Callback = function(state)
-        Lock.IgnoreShield = state
-        queueSave()
-    end,
-})
-
-TargetSection:Toggle({
-    Title = "Auto Switch",
-    Desc  = "Matou o alvo? Já trava no próximo inimigo. Desligado: o lock desliga quando o alvo morre",
-    Flag  = "Lock_AutoSwitch",
-    Value = true,
-    Callback = function(state)
-        Lock.AutoSwitch = state
-        queueSave()
-    end,
-})
-
 TargetSection:Dropdown({
     Title  = "Aim Part",
-    Desc   = "Parte do corpo que a mira segue",
     Flag   = "Lock_Part",
     Values = { "Head", "Body" },
     Value  = "Head",
@@ -1867,27 +1788,11 @@ TargetSection:Dropdown({
     end,
 })
 
-TargetSection:Dropdown({
-    Title  = "Target Select",
-    Desc   = "Closest To Crosshair: o mais perto da mira. Nearest: o mais perto de você",
-    Flag   = "Lock_Select",
-    Values = { "Closest To Crosshair", "Nearest" },
-    Value  = "Closest To Crosshair",
-    Callback = function(option)
-        local name = optionName(option)
-        if name == "Closest To Crosshair" or name == "Nearest" then
-            Lock.Select = name
-        end
-        queueSave()
-    end,
-})
-
 -- Mira -------------------------------------------------------------
 local AimSection = newSection(AimTab, "Mira", "target")
 
 AimSection:Slider({
     Title = "Max Distance",
-    Desc  = "Distância máxima do alvo (studs)",
     Flag  = "Lock_MaxDist",
     Step  = 25,
     Value = { Min = 50, Max = 2000, Default = 300 },
@@ -1899,7 +1804,6 @@ AimSection:Slider({
 
 AimSection:Slider({
     Title = "Smoothness",
-    Desc  = "0 = trava seco, sem delay. Quanto maior, mais suave a câmera vai até o alvo",
     Flag  = "Lock_Smooth",
     Step  = 5,
     Value = { Min = 0, Max = 95, Default = 0 },
@@ -1911,7 +1815,6 @@ AimSection:Slider({
 
 AimSection:Slider({
     Title = "Prediction",
-    Desc  = "Mira um pouco à frente de quem está correndo. 0 = desligado",
     Flag  = "Lock_Predict",
     Step  = 1,
     Value = { Min = 0, Max = 30, Default = 0 },
@@ -1926,7 +1829,6 @@ local ButtonSection = newSection(AimTab, "Botão LOCK ON", "mouse-pointer-click"
 
 ButtonSection:Toggle({
     Title = "Show Button",
-    Desc  = "Mostra o botão LOCK ON na tela (toque para ligar/desligar)",
     Flag  = "Lock_ShowButton",
     Value = true,
     Callback = function(state)
@@ -1939,7 +1841,6 @@ ButtonSection:Toggle({
 
 ButtonSection:Toggle({
     Title = "Lock Button Position",
-    Desc  = "Trava o botão no lugar: ele não sai mais arrastando, só responde ao toque",
     Flag  = "Lock_PosLocked",
     Value = false,
     Callback = function(state)
@@ -1950,7 +1851,6 @@ ButtonSection:Toggle({
 
 ButtonSection:Slider({
     Title = "Button Size",
-    Desc  = "Tamanho do botão na tela",
     Flag  = "Lock_ButtonSize",
     Step  = 5,
     Value = { Min = 60, Max = 140, Default = 80 },
@@ -1962,7 +1862,6 @@ ButtonSection:Slider({
 
 ButtonSection:Dropdown({
     Title  = "Lock Key (PC)",
-    Desc   = "Tecla para ligar/desligar o lock no PC. \"" .. LOCK_KEY_HOLD .. "\": trava enquanto você segura o botão direito do mouse",
     Flag   = "Lock_Key",
     Values = { "None", "Q", "E", "Z", "X", "C", "V", "G", LOCK_KEY_HOLD },
     Value  = "None",
@@ -1983,7 +1882,6 @@ local SettingsSection = newSection(AimTab, "Settings", "settings", false)
 
 SettingsSection:Toggle({
     Title = "Transparent",
-    Desc  = "Deixa o fundo da janela semitransparente",
     Flag  = "Theme_Transparent",
     Value = true,
     Callback = function(state)
@@ -1996,7 +1894,6 @@ SettingsSection:Toggle({
 
 SettingsSection:Button({
     Title = "Save Settings",
-    Desc  = "Salva agora todas as configurações (também salva sozinho 2s depois de qualquer mudança)",
     Icon  = "save",
     Callback = function()
         if not Config then
@@ -2019,7 +1916,6 @@ SettingsSection:Button({
 
 SettingsSection:Button({
     Title = "Unload Script",
-    Desc  = "Remove o script, desliga tudo e fecha a janela",
     Icon  = "trash-2",
     Callback = function()
         confirmUnload()
@@ -2036,7 +1932,6 @@ local EspSection = newSection(EspTab, "ESP", "scan-eye")
 
 EspSection:Toggle({
     Title = "Esp Name",
-    Desc  = "Mostra o apelido do jogador (se ele não tiver, mostra o user)",
     Flag  = "Esp_Name",
     Value = false,
     Callback = function(state)
@@ -2047,7 +1942,6 @@ EspSection:Toggle({
 
 EspSection:Toggle({
     Title = "Esp Distance",
-    Desc  = "Mostra a distância até o jogador",
     Flag  = "Esp_Distance",
     Value = false,
     Callback = function(state)
@@ -2058,7 +1952,6 @@ EspSection:Toggle({
 
 EspSection:Toggle({
     Title = "Esp Health",
-    Desc  = "Mostra a barra de vida dos jogadores",
     Flag  = "Esp_Health",
     Value = false,
     Callback = function(state)
@@ -2069,7 +1962,6 @@ EspSection:Toggle({
 
 EspSection:Toggle({
     Title = "Esp Highlight",
-    Desc  = "Contorno e brilho ao redor dos jogadores, dá pra ver através da parede",
     Flag  = "Esp_Highlight",
     Value = false,
     Callback = function(state)
@@ -2080,7 +1972,6 @@ EspSection:Toggle({
 
 EspSection:Toggle({
     Title = "Esp Box Corner",
-    Desc  = "Caixa em cantos ao redor dos jogadores",
     Flag  = "Esp_BoxCorner",
     Value = false,
     Callback = function(state)
@@ -2093,7 +1984,6 @@ local EspOptionsSection = newSection(EspTab, "ESP Options", "sliders-horizontal"
 
 EspOptionsSection:Toggle({
     Title = "Team Check",
-    Desc  = "Mostra o ESP só nos inimigos (esconde o seu time)",
     Flag  = "Esp_TeamCheck",
     Value = true,
     Callback = function(state)
@@ -2104,7 +1994,6 @@ EspOptionsSection:Toggle({
 
 EspOptionsSection:Slider({
     Title = "Max Distance",
-    Desc  = "Distância máxima para mostrar o ESP (studs). Mais baixo = só quem está na sua arena",
     Flag  = "Esp_MaxDistance",
     Step  = 50,
     Value = { Min = 100, Max = 5000, Default = 400 },
@@ -2116,7 +2005,6 @@ EspOptionsSection:Slider({
 
 EspOptionsSection:Colorpicker({
     Title   = "Esp Color",
-    Desc    = "Cor do nome, da caixa e do highlight (padrão: branco)",
     Flag    = "Esp_Color",
     Default = Color3.fromRGB(255, 255, 255),
     Callback = function(color)
@@ -2129,7 +2017,6 @@ EspOptionsSection:Colorpicker({
 
 EspOptionsSection:Slider({
     Title = "Highlight Transparency",
-    Desc  = "Transparência do preenchimento do Esp Highlight. 0 = bem cheio, 100 = só o contorno",
     Flag  = "Esp_HighlightTransparency",
     Step  = 5,
     Value = { Min = 0, Max = 100, Default = 65 },
