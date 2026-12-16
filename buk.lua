@@ -1,4 +1,4 @@
--- Script Roblox com WindUI | Abas: Main e Jump
+-- Script Roblox com WindUI | Abas: Main e Lock
 
 local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 
@@ -16,21 +16,12 @@ end
 local personagemInicial = player.Character or player.CharacterAdded:Wait()
 local humanoidInicial = personagemInicial:WaitForChild("Humanoid", 10)
 local VELOCIDADE_PADRAO = humanoidInicial and humanoidInicial.WalkSpeed or 16
-local PULO_PADRAO = humanoidInicial and humanoidInicial.JumpPower or 50
 
-local velocidade, forcaPulo -- ficam vazios até você mexer nos sliders
-local puloInfinito = false
+local velocidade -- fica vazio até você mexer no slider
 
 local function aplicarVelocidade(humanoid)
     if humanoid and velocidade then
         humanoid.WalkSpeed = velocidade
-    end
-end
-
-local function aplicarPulo(humanoid)
-    if humanoid and forcaPulo then
-        humanoid.UseJumpPower = true
-        humanoid.JumpPower = forcaPulo
     end
 end
 
@@ -44,7 +35,6 @@ local Window = WindUI:CreateWindow({
 })
 
 local MainTab = Window:Tab({ Title = "Main", Icon = "house" })
-local JumpTab = Window:Tab({ Title = "Jump", Icon = "arrow-up" })
 
 ---------------- ABA MAIN ----------------
 local SliderVelocidade = MainTab:Slider({
@@ -66,68 +56,38 @@ MainTab:Button({
     end,
 })
 
----------------- ABA JUMP ----------------
-local SliderPulo = JumpTab:Slider({
-    Title = "Força do pulo",
-    Desc = "JumpPower do personagem",
-    Step = 1,
-    Value = { Min = 0, Max = 500, Default = PULO_PADRAO },
-    Callback = function(valor)
-        forcaPulo = tonumber(valor)
-        aplicarPulo(humanoidAtual())
-    end,
-})
-
-JumpTab:Toggle({
-    Title = "Pulo infinito",
-    Desc = "Permite pular no ar",
-    Value = false,
-    Callback = function(ativo)
-        puloInfinito = ativo
-    end,
-})
-
-JumpTab:Button({
-    Title = "Resetar pulo",
-    Icon = "rotate-ccw",
-    Callback = function()
-        SliderPulo:Set(PULO_PADRAO)
-    end,
-})
-
 ---------------- EVENTOS ----------------
-UserInputService.JumpRequest:Connect(function()
-    if not puloInfinito then return end
-
-    local humanoid = humanoidAtual()
-    if humanoid and humanoid.Health > 0 then
-        humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
-    end
-end)
-
--- Reaplica os valores quando o personagem renasce
+-- Reaplica a velocidade quando o personagem renasce
 player.CharacterAdded:Connect(function(personagem)
     local humanoid = personagem:WaitForChild("Humanoid", 10)
     task.wait(0.5)
     aplicarVelocidade(humanoid)
-    aplicarPulo(humanoid)
 end)
 
 ---------------- LOCK-ON (somente Players) ----------------
 local RunService = game:GetService("RunService")
-local ALCANCE = 150 -- distância máxima em studs (ajustável pelo slider)
+local ALCANCE = 150 -- distância máxima em studs (ajustável na aba Lock)
+local ALCANCE_MIN, ALCANCE_MAX = 1, 500
 local alvo, marcador
 
--- Aba e slider do alcance do lock-on
+-- Aba e caixa de texto do alcance do lock-on
 local LockTab = Window:Tab({ Title = "Lock", Icon = "crosshair" })
 
-LockTab:Slider({
+local CampoAlcance
+CampoAlcance = LockTab:Input({
     Title = "Alcance do lock",
-    Desc = "Distância máxima do alvo (studs)",
-    Step = 1,
-    Value = { Min = 1, Max = 500, Default = ALCANCE },
-    Callback = function(valor)
-        ALCANCE = tonumber(valor) or ALCANCE
+    Desc = "Digite de 1 a 500 (studs) e confirme com Enter",
+    Value = tostring(ALCANCE),
+    Placeholder = "1 a 500",
+    Callback = function(texto)
+        local numero = tonumber(texto)
+        if numero then
+            ALCANCE = math.clamp(math.floor(numero + 0.5), ALCANCE_MIN, ALCANCE_MAX)
+        end
+        -- mostra na caixa o valor realmente aplicado (corrige texto inválido ou fora do limite)
+        if tostring(texto) ~= tostring(ALCANCE) then
+            pcall(function() CampoAlcance:Set(tostring(ALCANCE)) end)
+        end
     end,
 })
 
