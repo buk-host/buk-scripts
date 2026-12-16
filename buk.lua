@@ -113,7 +113,7 @@ player.CharacterAdded:Connect(function(personagem)
     aplicarPulo(humanoid)
 end)
 
----------------- LOCK-ON (somente NPCs) ----------------
+---------------- LOCK-ON (somente Players) ----------------
 local RunService = game:GetService("RunService")
 local ALCANCE = 150 -- distância máxima em studs
 local alvo, marcador
@@ -146,20 +146,22 @@ end
 
 local function alvoValido(modelo, origem)
     if not modelo or not modelo.Parent or not modelo:IsA("Model") then return false end
-    if Players:GetPlayerFromCharacter(modelo) then return false end -- ignora jogadores
+    local jogador = Players:GetPlayerFromCharacter(modelo)
+    if not jogador or jogador == player then return false end -- só outros jogadores
     local humanoid = modelo:FindFirstChildOfClass("Humanoid")
     local parte = parteDoAlvo(modelo)
     return humanoid ~= nil and humanoid.Health > 0 and parte ~= nil
         and (parte.Position - origem).Magnitude <= ALCANCE
 end
 
-local function npcMaisProximo(origem)
+local function jogadorMaisProximo(origem)
     local melhor, menor = nil, math.huge
-    for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("Humanoid") and alvoValido(obj.Parent, origem) then
-            local distancia = (parteDoAlvo(obj.Parent).Position - origem).Magnitude
+    for _, jogador in ipairs(Players:GetPlayers()) do
+        local modelo = jogador.Character
+        if modelo and alvoValido(modelo, origem) then
+            local distancia = (parteDoAlvo(modelo).Position - origem).Magnitude
             if distancia < menor then
-                melhor, menor = obj.Parent, distancia
+                melhor, menor = modelo, distancia
             end
         end
     end
@@ -226,10 +228,10 @@ botao.Activated:Connect(function()
 
     local humanoid = humanoidAtual()
     local raiz = humanoid and humanoid.RootPart
-    if raiz then definirAlvo(npcMaisProximo(raiz.Position)) end
+    if raiz then definirAlvo(jogadorMaisProximo(raiz.Position)) end
 
     if not alvo then
-        botao.Text = "SEM NPC"
+        botao.Text = "SEM PLAYER"
         task.delay(1, function()
             if not alvo then botao.Text = "LOCK: OFF" end
         end)
@@ -249,7 +251,7 @@ RunService:BindToRenderStep("LockOn", Enum.RenderPriority.Camera.Value + 1, func
     end
 
     if not alvoValido(alvo, raiz.Position) then
-        definirAlvo(npcMaisProximo(raiz.Position)) -- passa para o próximo
+        definirAlvo(jogadorMaisProximo(raiz.Position)) -- passa para o próximo
         return
     end
 
