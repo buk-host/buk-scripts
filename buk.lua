@@ -241,7 +241,8 @@ end
 --   (centro da tela).
 -- * Só trava em INIMIGOS (Team Check). Não trava em quem está atrás de
 --   parede nem em quem está com escudo de spawn.
--- * Perdeu o alvo: o lock desliga (não troca sozinho para outro).
+-- * Não troca de alvo: se ele se esconder, o lock espera o mesmo voltar.
+--   Se ele morrer, sair ou ficar longe demais, o lock desliga.
 -- * Nenhum clique ou tecla virtual é enviado.
 local Lock = {
     Enabled      = false,                  -- botão/tecla ligado
@@ -758,8 +759,8 @@ local function pickLockTarget(cam)
     return plr
 end
 
--- O alvo atual continua valendo? (vivo, inimigo, perto, visível)
-local function targetStillValid(plr, camPos, now)
+-- O alvo atual continua valendo? (vivo, inimigo e perto)
+local function targetStillValid(plr, camPos)
     if plr.Parent ~= Players or not isEnemy(plr) then
         return false
     end
@@ -769,28 +770,20 @@ local function targetStillValid(plr, camPos, now)
         return false
     end
 
-    if (part.Position - camPos).Magnitude > Lock.MaxDist * 1.25 then
-        return false
-    end
+    return (part.Position - camPos).Magnitude <= Lock.MaxDist * 1.25
+end
 
-    -- saiu da tela: solta o alvo (a câmera para de puxar)
-    local cam = Workspace.CurrentCamera
-    if not cam then
-        return false
-    end
+-- Dá pra mirar agora? (na tela e sem parede há mais de 0,35s)
+local function targetVisible(cam, part, char, now)
     local _, onScreen = cam:WorldToViewportPoint(part.Position)
     if not onScreen then
         return false
     end
-
     if hasLineOfSight(part, char) then
         Lock.LastSeen = now
-    elseif now - Lock.LastSeen > 0.35 then
-        -- ficou atrás da parede por mais de 0,35s: solta
-        return false
+        return true
     end
-
-    return true
+    return now - Lock.LastSeen <= 0.35
 end
 
 --------------------------------------------------------------------
@@ -1293,7 +1286,7 @@ local function lockStep(dt)
     -- você morreu (ou sem câmera): solta o alvo e espera o respawn
     if not cam or not myHum or myHum.Health <= 0 then
         if Lock.Target then
-            setLockEnabled(false)
+            clearTarget()
         end
         return
     end
@@ -1303,7 +1296,7 @@ local function lockStep(dt)
 
     -- 1) o alvo atual ainda vale?
     local plr = Lock.Target
-    if plr and not targetStillValid(plr, camPos, now) then
+    if plr and not targetStillValid(plr, camPos) then
         setLockEnabled(false) -- sem troca automática
         return
     end
@@ -1323,6 +1316,12 @@ local function lockStep(dt)
 
     local _, part, char = lockAlive(plr)
     if not part then
+        return
+    end
+
+    -- escondido: não puxa a câmera, mas continua no mesmo alvo
+    if not targetVisible(cam, part, char, now) then
+        hideLockDot()
         return
     end
 
