@@ -1,12 +1,12 @@
 --[[
-    MVS Duels  |  v5.3
-    Feito pra: Assassinos vs. Xerifes DUELS (Murderers VS Sheriffs DUELS)
+    Buk  |  v1.0
+    Sem nome ainda)
     UI  : WindUI
     Abas: Main (WalkSpeed) | Aimbot (Lock On + Settings) | ESP
     Menu: botão flutuante "MVS Duels" (toque para abrir/fechar)
 ]]
 
-local VERSION = "5.3"
+local VERSION = "1.0"
 
 --------------------------------------------------------------------
 -- Evita rodar duas vezes: descarrega a versão anterior primeiro
@@ -241,8 +241,7 @@ end
 --   (centro da tela).
 -- * Só trava em INIMIGOS (Team Check). Não trava em quem está atrás de
 --   parede nem em quem está com escudo de spawn.
--- * Não troca de alvo: se ele se esconder, o lock espera o mesmo voltar.
---   Se ele morrer, sair ou ficar longe demais, o lock desliga.
+-- * Matou o alvo: ele já pega o próximo inimigo.
 -- * Nenhum clique ou tecla virtual é enviado.
 local Lock = {
     Enabled      = false,                  -- botão/tecla ligado
@@ -759,8 +758,8 @@ local function pickLockTarget(cam)
     return plr
 end
 
--- O alvo atual continua valendo? (vivo, inimigo e perto)
-local function targetStillValid(plr, camPos)
+-- O alvo atual continua valendo? (vivo, inimigo, perto, visível)
+local function targetStillValid(plr, camPos, now)
     if plr.Parent ~= Players or not isEnemy(plr) then
         return false
     end
@@ -770,20 +769,28 @@ local function targetStillValid(plr, camPos)
         return false
     end
 
-    return (part.Position - camPos).Magnitude <= Lock.MaxDist * 1.25
-end
+    if (part.Position - camPos).Magnitude > Lock.MaxDist * 1.25 then
+        return false
+    end
 
--- Dá pra mirar agora? (na tela e sem parede há mais de 0,35s)
-local function targetVisible(cam, part, char, now)
+    -- saiu da tela: solta o alvo (a câmera para de puxar)
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        return false
+    end
     local _, onScreen = cam:WorldToViewportPoint(part.Position)
     if not onScreen then
         return false
     end
+
     if hasLineOfSight(part, char) then
         Lock.LastSeen = now
-        return true
+    elseif now - Lock.LastSeen > 0.35 then
+        -- ficou atrás da parede por mais de 0,35s: solta
+        return false
     end
-    return now - Lock.LastSeen <= 0.35
+
+    return true
 end
 
 --------------------------------------------------------------------
@@ -1296,12 +1303,12 @@ local function lockStep(dt)
 
     -- 1) o alvo atual ainda vale?
     local plr = Lock.Target
-    if plr and not targetStillValid(plr, camPos) then
-        setLockEnabled(false) -- sem troca automática
-        return
+    if plr and not targetStillValid(plr, camPos, now) then
+        clearTarget()
+        plr = nil
     end
 
-    -- 2) ainda sem o primeiro alvo: procura (a cada 0,05 s)
+    -- 2) sem alvo: procura o próximo inimigo (a cada 0,05 s)
     if not plr then
         if now - Lock.LastPick < 0.05 then
             return
@@ -1316,12 +1323,6 @@ local function lockStep(dt)
 
     local _, part, char = lockAlive(plr)
     if not part then
-        return
-    end
-
-    -- escondido: não puxa a câmera, mas continua no mesmo alvo
-    if not targetVisible(cam, part, char, now) then
-        hideLockDot()
         return
     end
 
@@ -1558,7 +1559,7 @@ TargetSection:Toggle({
     Callback = function(state)
         Lock.TeamCheck = state
         if Lock.Target and not isEnemy(Lock.Target) then
-            setLockEnabled(false)
+            clearTarget()
         end
         queueSave()
     end,
