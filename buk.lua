@@ -115,8 +115,21 @@ end)
 
 ---------------- LOCK-ON (somente Players) ----------------
 local RunService = game:GetService("RunService")
-local ALCANCE = 150 -- distância máxima em studs
+local ALCANCE = 150 -- distância máxima em studs (ajustável pelo slider)
 local alvo, marcador
+
+-- Aba e slider do alcance do lock-on
+local LockTab = Window:Tab({ Title = "Lock", Icon = "crosshair" })
+
+LockTab:Slider({
+    Title = "Alcance do lock",
+    Desc = "Distância máxima do alvo (studs)",
+    Step = 1,
+    Value = { Min = 1, Max = 500, Default = ALCANCE },
+    Callback = function(valor)
+        ALCANCE = tonumber(valor) or ALCANCE
+    end,
+})
 
 -- Botão fora da WindUI (apaga o antigo se executar de novo)
 local pasta = (gethui and gethui()) or player:WaitForChild("PlayerGui")
