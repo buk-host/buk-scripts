@@ -12,19 +12,6 @@ local function humanoidAtual()
     return personagem and personagem:FindFirstChildOfClass("Humanoid")
 end
 
--- Guarda os valores originais do jogo (usados nos botões de resetar)
-local personagemInicial = player.Character or player.CharacterAdded:Wait()
-local humanoidInicial = personagemInicial:WaitForChild("Humanoid", 10)
-local VELOCIDADE_PADRAO = humanoidInicial and humanoidInicial.WalkSpeed or 16
-
-local velocidade -- fica vazio até você mexer no slider
-
-local function aplicarVelocidade(humanoid)
-    if humanoid and velocidade then
-        humanoid.WalkSpeed = velocidade
-    end
-end
-
 ---------------- JANELA ----------------
 local Window = WindUI:CreateWindow({
     Title = "Meu Script",
@@ -37,32 +24,7 @@ local Window = WindUI:CreateWindow({
 local MainTab = Window:Tab({ Title = "Main", Icon = "house" })
 
 ---------------- ABA MAIN ----------------
-local SliderVelocidade = MainTab:Slider({
-    Title = "Velocidade",
-    Desc = "Velocidade de caminhada",
-    Step = 1,
-    Value = { Min = 0, Max = 200, Default = VELOCIDADE_PADRAO },
-    Callback = function(valor)
-        velocidade = tonumber(valor)
-        aplicarVelocidade(humanoidAtual())
-    end,
-})
-
-MainTab:Button({
-    Title = "Resetar velocidade",
-    Icon = "rotate-ccw",
-    Callback = function()
-        SliderVelocidade:Set(VELOCIDADE_PADRAO)
-    end,
-})
-
----------------- EVENTOS ----------------
--- Reaplica a velocidade quando o personagem renasce
-player.CharacterAdded:Connect(function(personagem)
-    local humanoid = personagem:WaitForChild("Humanoid", 10)
-    task.wait(0.5)
-    aplicarVelocidade(humanoid)
-end)
+-- (vazia por enquanto)
 
 ---------------- LOCK-ON (somente Players) ----------------
 local RunService = game:GetService("RunService")
