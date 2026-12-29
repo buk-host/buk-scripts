@@ -27,7 +27,41 @@ local Window = WindUI:CreateWindow({
 local MainTab = Window:Tab({ Title = "Main", Icon = "house" })
 
 ---------------- ABA MAIN ----------------
--- (vazia por enquanto)
+local velocidade -- nil = não mexe na velocidade do jogo
+local campoPronto = false -- a WindUI chama o Callback sozinha ao criar a caixa
+local humanoidInicial = humanoidAtual()
+local velocidadeInicial = humanoidInicial and humanoidInicial.WalkSpeed or 16
+
+local CampoVelocidade
+CampoVelocidade = MainTab:Input({
+    Title = "WalkSpeed",
+    Desc = "Digite de 1 a 500 e confirme com Enter",
+    Value = tostring(velocidadeInicial),
+    Placeholder = "1 a 500",
+    Callback = function(texto)
+        if not campoPronto then return end
+        local numero = tonumber(texto)
+        if numero then
+            velocidade = math.clamp(math.floor(numero + 0.5), 1, 500)
+        end
+        -- mostra na caixa o valor realmente aplicado
+        local aplicado = tostring(velocidade or velocidadeInicial)
+        if tostring(texto) ~= aplicado then
+            pcall(function() CampoVelocidade:Set(aplicado) end)
+        end
+    end,
+})
+campoPronto = true
+
+-- Mantém a velocidade, mesmo depois de renascer
+pcall(function() game:GetService("RunService"):UnbindFromRenderStep("WalkSpeedMeuScript") end)
+game:GetService("RunService"):BindToRenderStep("WalkSpeedMeuScript", Enum.RenderPriority.Character.Value, function()
+    if not velocidade then return end
+    local humanoid = humanoidAtual()
+    if humanoid and humanoid.WalkSpeed ~= velocidade then
+        humanoid.WalkSpeed = velocidade
+    end
+end)
 
 ---------------- LOCK-ON (somente Players) ----------------
 local RunService = game:GetService("RunService")
