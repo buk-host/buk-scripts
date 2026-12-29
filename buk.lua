@@ -201,7 +201,7 @@ end)
 ---------------- ESP (somente Players, branco) ----------------
 local EspTab = Window:Tab({ Title = "ESP", Icon = "eye" })
 
-local esp = { nome = false, vida = false, caixa = false, linha = false }
+local esp = { nome = false, vida = false, caixa = false, linha = false, chams = false }
 local BRANCO = Color3.new(1, 1, 1)
 
 local function opcaoEsp(titulo, chave)
@@ -216,6 +216,7 @@ opcaoEsp("ESP Name", "nome")
 opcaoEsp("ESP Health", "vida")
 opcaoEsp("ESP Box Corner", "caixa")
 opcaoEsp("ESP Line", "linha")
+opcaoEsp("ESP Chams", "chams")
 
 -- Tela onde o ESP é desenhado (apaga o antigo se executar de novo)
 local espAntigo = pasta:FindFirstChild("EspControle")
@@ -249,6 +250,7 @@ local function removerEsp(jogador)
     local r = registros[jogador]
     if not r then return end
     r.grupo:Destroy()
+    if r.chams then r.chams:Destroy() end
     registros[jogador] = nil
 end
 
@@ -259,51 +261,67 @@ local function criarEsp(jogador)
     grupo.Visible = false
     grupo.Parent = controleEsp
 
-    local nome = Instance.new("TextLabel")
-    nome.BackgroundTransparency = 1
-    nome.AnchorPoint = Vector2.new(0.5, 1)
-    nome.Size = UDim2.fromOffset(200, 12)
-    nome.Font = Enum.Font.GothamBold
-    nome.TextSize = 11
-    nome.TextColor3 = BRANCO
-    nome.TextStrokeTransparency = 0.5
-    nome.Parent = grupo
+    local function novoTexto(ancora)
+        local texto = Instance.new("TextLabel")
+        texto.BackgroundTransparency = 1
+        texto.AnchorPoint = ancora
+        texto.Size = UDim2.fromOffset(200, 12)
+        texto.Font = Enum.Font.GothamBold
+        texto.TextSize = 11
+        texto.TextColor3 = BRANCO
+        texto.TextStrokeTransparency = 0.5
+        texto.Visible = false
+        texto.Parent = grupo
+        return texto
+    end
+
+    local nome = novoTexto(Vector2.new(0.5, 1))
+    local vida = novoTexto(Vector2.new(1, 0))
+    vida.TextXAlignment = Enum.TextXAlignment.Right
 
     local cantos = {}
     for i = 1, 8 do cantos[i] = novaBarra(grupo) end
-
-    local fundoVida = novaBarra(grupo)
-    fundoVida.BackgroundColor3 = Color3.new(0, 0, 0)
-    fundoVida.BackgroundTransparency = 0.5
-    local vida = novaBarra(grupo)
 
     local linha = novaBarra(grupo)
     linha.AnchorPoint = Vector2.new(0.5, 0.5)
 
     local r = { grupo = grupo, nome = nome, cantos = cantos,
-        fundoVida = fundoVida, vida = vida, linha = linha }
+        vida = vida, linha = linha }
     registros[jogador] = r
     return r
 end
 
+-- Aceita também personagens sem HumanoidRootPart
+local function parteDoEsp(modelo)
+    return modelo:FindFirstChild("HumanoidRootPart") or modelo.PrimaryPart
+        or modelo:FindFirstChild("UpperTorso") or modelo:FindFirstChild("Torso")
+        or modelo:FindFirstChild("Head") or modelo:FindFirstChildWhichIsA("BasePart", true)
+end
+
+-- Devolve: apareceu? e o motivo, quando há um problema
 local function desenhar(r, jogador, camera)
     local modelo = jogador.Character
-    local humanoid = modelo and modelo:FindFirstChildOfClass("Humanoid")
-    local raiz = modelo and parteDoAlvo(modelo)
-    if not (humanoid and raiz and humanoid.Health > 0) then return false end
+    if not modelo then return false, "sem personagem" end
+    local raiz = parteDoEsp(modelo)
+    if not raiz then return false, "personagem não carregado (longe ou StreamingEnabled)" end
+    local humanoid = modelo:FindFirstChildOfClass("Humanoid")
+    if humanoid and humanoid.Health <= 0 then return false, "morto" end
 
-    local _, naTela = camera:WorldToViewportPoint(raiz.Position)
-    if not naTela then return false end
+    local centro = raiz.Position
+    if raiz.Name == "Head" then centro = centro - Vector3.new(0, 1.8, 0) end
+    -- só esconde quem está atrás da câmera
+    if camera:WorldToViewportPoint(centro).Z <= 0 then return false end
 
-    local topo = camera:WorldToViewportPoint(raiz.Position + Vector3.new(0, 2.6, 0))
-    local base = camera:WorldToViewportPoint(raiz.Position - Vector3.new(0, 3, 0))
-    local altura = math.max(math.floor(base.Y - topo.Y), 4)
-    local largura = math.max(math.floor(altura * 0.6), 3)
+    local topo = camera:WorldToViewportPoint(centro + Vector3.new(0, 2.6, 0))
+    local base = camera:WorldToViewportPoint(centro - Vector3.new(0, 3, 0))
+    -- tamanho mínimo para não sumir de longe
+    local altura = math.max(math.floor(base.Y - topo.Y), 14)
+    local largura = math.max(math.floor(altura * 0.6), 9)
     local x = math.floor((topo.X + base.X) / 2 - largura / 2)
-    local y = math.floor(topo.Y)
+    local y = math.floor((topo.Y + base.Y) / 2 - altura / 2)
     local direita, baixo = x + largura, y + altura
-    local cw = math.max(math.floor(largura * 0.25), 1)
-    local ch = math.max(math.floor(altura * 0.2), 1)
+    local cw = math.max(math.floor(largura * 0.25), 3)
+    local ch = math.max(math.floor(altura * 0.2), 3)
 
     -- Box Corner: 8 traços de 1 pixel
     local c = r.cantos
@@ -316,11 +334,12 @@ local function desenhar(r, jogador, camera)
     posicionar(c[7], direita - cw, baixo - 1, cw, 1, esp.caixa)
     posicionar(c[8], direita - 1, baixo - ch, 1, ch, esp.caixa)
 
-    -- Health: barra fina à esquerda
-    local fracao = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
-    local cheio = math.floor(altura * fracao + 0.5)
-    posicionar(r.fundoVida, x - 5, y, 2, altura, esp.vida)
-    posicionar(r.vida, x - 5, baixo - cheio, 2, cheio, esp.vida)
+    -- Health em números: atual/máxima
+    if humanoid then
+        r.vida.Text = math.ceil(humanoid.Health) .. "/" .. math.floor(humanoid.MaxHealth + 0.5)
+        r.vida.Position = UDim2.fromOffset(x - 3, y)
+    end
+    r.vida.Visible = esp.vida and humanoid ~= nil
 
     r.nome.Text = jogador.DisplayName
     r.nome.Position = UDim2.fromOffset(x + largura / 2, y - 2)
@@ -335,15 +354,60 @@ local function desenhar(r, jogador, camera)
     return true
 end
 
+-- Chams: branco transparente, visível através das paredes
+local function atualizarChams(r, jogador)
+    local modelo = jogador.Character
+    local humanoid = modelo and modelo:FindFirstChildOfClass("Humanoid")
+    local ativo = esp.chams and modelo ~= nil
+        and modelo ~= alvo -- o alvo do lock mantém o marcador dele
+        and not (humanoid and humanoid.Health <= 0)
+
+    if r.chams and (not ativo or r.chams.Parent ~= modelo) then
+        r.chams:Destroy()
+        r.chams = nil
+    end
+    if ativo and not r.chams then
+        local chams = Instance.new("Highlight")
+        chams.FillColor = BRANCO
+        chams.FillTransparency = 0.7 -- quanto maior, mais transparente
+        chams.OutlineColor = BRANCO
+        chams.OutlineTransparency = 0.3
+        chams.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        chams.Adornee = modelo
+        chams.Parent = modelo
+        r.chams = chams
+    end
+end
+
 local function atualizarEsp()
     if not controleEsp.Parent then return end
     local camera = workspace.CurrentCamera
-    local algum = esp.nome or esp.vida or esp.caixa or esp.linha
+    local algum = esp.nome or esp.vida or esp.caixa or esp.linha or esp.chams
 
     for _, jogador in ipairs(Players:GetPlayers()) do
         if jogador ~= player then
-            local r = registros[jogador] or criarEsp(jogador)
-            r.grupo.Visible = algum and desenhar(r, jogador, camera)
+            local r = registros[jogador]
+            if not r or r.grupo.Parent ~= controleEsp then
+                removerEsp(jogador)
+                r = criarEsp(jogador)
+            end
+
+            local visivel, motivo = false, nil
+            if algum then
+                -- um erro em um jogador não para o ESP dos outros
+                local ok, res, por = pcall(desenhar, r, jogador, camera)
+                if ok then visivel, motivo = res, por else motivo = "erro: " .. tostring(res) end
+            end
+            r.grupo.Visible = visivel
+            pcall(atualizarChams, r, jogador)
+
+            -- mostra o motivo no console (F9), só quando muda
+            if visivel then
+                r.motivo = nil
+            elseif motivo and motivo ~= r.motivo then
+                r.motivo = motivo
+                warn("[ESP] " .. jogador.Name .. ": " .. motivo)
+            end
         end
     end
 end
@@ -353,6 +417,9 @@ pcall(function() RunService:UnbindFromRenderStep("EspMeuScript") end)
 RunService:BindToRenderStep("EspMeuScript", Enum.RenderPriority.Camera.Value + 2, atualizarEsp)
 
 local conexaoSaida = Players.PlayerRemoving:Connect(removerEsp)
-controleEsp.Destroying:Connect(function() conexaoSaida:Disconnect() end)
+controleEsp.Destroying:Connect(function()
+    conexaoSaida:Disconnect()
+    for jogador in pairs(registros) do removerEsp(jogador) end
+end)
 
 MainTab:Select()
