@@ -1,1 +1,358 @@
+-- Script Roblox com WindUI | Abas: Main, Lock e ESP
 
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local player = Players.LocalPlayer
+
+-- Retorna o Humanoid do personagem atual (ou nil)
+local function humanoidAtual()
+    local personagem = player.Character
+    return personagem and personagem:FindFirstChildOfClass("Humanoid")
+end
+
+---------------- JANELA ----------------
+WindUI.TransparencyValue = 0.35 -- quanto maior, mais transparente
+
+local Window = WindUI:CreateWindow({
+    Title = "Meu Script",
+    Icon = "zap",
+    Folder = "MeuScript",
+    Size = UDim2.fromOffset(500, 350),
+    Theme = "Dark",
+    Transparent = true,
+})
+
+local MainTab = Window:Tab({ Title = "Main", Icon = "house" })
+
+---------------- ABA MAIN ----------------
+-- (vazia por enquanto)
+
+---------------- LOCK-ON (somente Players) ----------------
+local RunService = game:GetService("RunService")
+local ALCANCE = 150 -- distância máxima em studs (ajustável na aba Lock)
+local ALCANCE_MIN, ALCANCE_MAX = 1, 500
+local alvo, marcador
+
+-- Aba e caixa de texto do alcance do lock-on
+local LockTab = Window:Tab({ Title = "Lock", Icon = "crosshair" })
+
+local CampoAlcance
+CampoAlcance = LockTab:Input({
+    Title = "Alcance do lock",
+    Desc = "Digite de 1 a 500 (studs) e confirme com Enter",
+    Value = tostring(ALCANCE),
+    Placeholder = "1 a 500",
+    Callback = function(texto)
+        local numero = tonumber(texto)
+        if numero then
+            ALCANCE = math.clamp(math.floor(numero + 0.5), ALCANCE_MIN, ALCANCE_MAX)
+        end
+        -- mostra na caixa o valor realmente aplicado (corrige texto inválido ou fora do limite)
+        if tostring(texto) ~= tostring(ALCANCE) then
+            pcall(function() CampoAlcance:Set(tostring(ALCANCE)) end)
+        end
+    end,
+})
+
+-- Botão fora da WindUI (apaga o antigo se executar de novo)
+local pasta = (gethui and gethui()) or player:WaitForChild("PlayerGui")
+local antigo = pasta:FindFirstChild("BotaoLockOn")
+if antigo then antigo:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "BotaoLockOn"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 10
+gui.Parent = pasta
+
+local botao = Instance.new("TextButton")
+botao.Size = UDim2.fromOffset(110, 44)
+botao.Position = UDim2.new(1, -130, 0.4, 0)
+botao.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+botao.TextColor3 = Color3.new(1, 1, 1)
+botao.Font = Enum.Font.GothamBold
+botao.TextSize = 14
+botao.Text = "LOCK: OFF"
+botao.BackgroundTransparency = 0.35
+botao.Parent = gui
+Instance.new("UICorner", botao).CornerRadius = UDim.new(0, 10)
+
+local function parteDoAlvo(modelo)
+    return modelo:FindFirstChild("HumanoidRootPart") or modelo.PrimaryPart
+end
+
+local function alvoValido(modelo, origem)
+    if not modelo or not modelo.Parent or not modelo:IsA("Model") then return false end
+    local jogador = Players:GetPlayerFromCharacter(modelo)
+    if not jogador or jogador == player then return false end -- só outros jogadores
+    local humanoid = modelo:FindFirstChildOfClass("Humanoid")
+    local parte = parteDoAlvo(modelo)
+    return humanoid ~= nil and humanoid.Health > 0 and parte ~= nil
+        and (parte.Position - origem).Magnitude <= ALCANCE
+end
+
+local function jogadorMaisProximo(origem)
+    local melhor, menor = nil, math.huge
+    for _, jogador in ipairs(Players:GetPlayers()) do
+        local modelo = jogador.Character
+        if modelo and alvoValido(modelo, origem) then
+            local distancia = (parteDoAlvo(modelo).Position - origem).Magnitude
+            if distancia < menor then
+                melhor, menor = modelo, distancia
+            end
+        end
+    end
+    return melhor
+end
+
+local function definirAlvo(modelo)
+    if marcador then marcador:Destroy() end
+    marcador = nil
+    alvo = modelo
+    if modelo then
+        marcador = Instance.new("Highlight")
+        marcador.FillTransparency = 0.7
+        marcador.Adornee = modelo
+        marcador.Parent = modelo
+    end
+    botao.Text = modelo and "LOCK: ON" or "LOCK: OFF"
+end
+
+gui.Destroying:Connect(function()
+    if marcador then marcador:Destroy() end
+end)
+
+-- Arrastar o botão (mouse ou toque)
+local toque, inicioToque, inicioPos, moveu
+
+botao.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        toque, moveu = input, false
+        inicioToque, inicioPos = input.Position, botao.Position
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if not toque then return end
+    local mouse = toque.UserInputType == Enum.UserInputType.MouseButton1
+        and input.UserInputType == Enum.UserInputType.MouseMovement
+    if input == toque or mouse then
+        local delta = input.Position - inicioToque
+        if delta.Magnitude > 8 then moveu = true end
+        if moveu then
+            botao.Position = UDim2.new(
+                inicioPos.X.Scale, inicioPos.X.Offset + delta.X,
+                inicioPos.Y.Scale, inicioPos.Y.Offset + delta.Y
+            )
+        end
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input == toque or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        toque = nil
+    end
+end)
+
+-- Clique: liga ou desliga
+botao.Activated:Connect(function()
+    if moveu then return end
+    if alvo then
+        definirAlvo(nil)
+        return
+    end
+
+    local humanoid = humanoidAtual()
+    local raiz = humanoid and humanoid.RootPart
+    if raiz then definirAlvo(jogadorMaisProximo(raiz.Position)) end
+
+    if not alvo then
+        botao.Text = "SEM PLAYER"
+        task.delay(1, function()
+            if not alvo then botao.Text = "LOCK: OFF" end
+        end)
+    end
+end)
+
+-- Mantém a câmera no alvo
+pcall(function() RunService:UnbindFromRenderStep("LockOn") end)
+RunService:BindToRenderStep("LockOn", Enum.RenderPriority.Camera.Value + 1, function()
+    if not alvo then return end
+
+    local humanoid = humanoidAtual()
+    local raiz = humanoid and humanoid.RootPart
+    if not raiz or humanoid.Health <= 0 then
+        definirAlvo(nil)
+        return
+    end
+
+    if not alvoValido(alvo, raiz.Position) then
+        definirAlvo(jogadorMaisProximo(raiz.Position)) -- passa para o próximo
+        return
+    end
+
+    local camera = workspace.CurrentCamera
+    camera.CFrame = CFrame.lookAt(camera.CFrame.Position, parteDoAlvo(alvo).Position)
+end)
+
+---------------- ESP (somente Players, branco) ----------------
+local EspTab = Window:Tab({ Title = "ESP", Icon = "eye" })
+
+local esp = { nome = false, vida = false, caixa = false, linha = false }
+local BRANCO = Color3.new(1, 1, 1)
+
+local function opcaoEsp(titulo, chave)
+    EspTab:Toggle({
+        Title = titulo,
+        Value = false,
+        Callback = function(ligado) esp[chave] = ligado end,
+    })
+end
+
+opcaoEsp("ESP Name", "nome")
+opcaoEsp("ESP Health", "vida")
+opcaoEsp("ESP Box Corner", "caixa")
+opcaoEsp("ESP Line", "linha")
+
+-- Tela onde o ESP é desenhado (apaga o antigo se executar de novo)
+local espAntigo = pasta:FindFirstChild("EspControle")
+if espAntigo then espAntigo:Destroy() end
+
+local controleEsp = Instance.new("ScreenGui")
+controleEsp.Name = "EspControle"
+controleEsp.ResetOnSpawn = false
+controleEsp.IgnoreGuiInset = true
+pcall(function() controleEsp.ScreenInsets = Enum.ScreenInsets.None end)
+controleEsp.Parent = pasta
+
+local registros = {} -- [jogador] = objetos desenhados
+
+local function novaBarra(pai)
+    local barra = Instance.new("Frame")
+    barra.BorderSizePixel = 0
+    barra.BackgroundColor3 = BRANCO
+    barra.Visible = false
+    barra.Parent = pai
+    return barra
+end
+
+local function posicionar(barra, x, y, largura, altura, visivel)
+    barra.Position = UDim2.fromOffset(x, y)
+    barra.Size = UDim2.fromOffset(largura, altura)
+    barra.Visible = visivel
+end
+
+local function removerEsp(jogador)
+    local r = registros[jogador]
+    if not r then return end
+    r.grupo:Destroy()
+    registros[jogador] = nil
+end
+
+local function criarEsp(jogador)
+    local grupo = Instance.new("Frame")
+    grupo.BackgroundTransparency = 1
+    grupo.Size = UDim2.fromScale(1, 1)
+    grupo.Visible = false
+    grupo.Parent = controleEsp
+
+    local nome = Instance.new("TextLabel")
+    nome.BackgroundTransparency = 1
+    nome.AnchorPoint = Vector2.new(0.5, 1)
+    nome.Size = UDim2.fromOffset(200, 12)
+    nome.Font = Enum.Font.GothamBold
+    nome.TextSize = 11
+    nome.TextColor3 = BRANCO
+    nome.TextStrokeTransparency = 0.5
+    nome.Parent = grupo
+
+    local cantos = {}
+    for i = 1, 8 do cantos[i] = novaBarra(grupo) end
+
+    local fundoVida = novaBarra(grupo)
+    fundoVida.BackgroundColor3 = Color3.new(0, 0, 0)
+    fundoVida.BackgroundTransparency = 0.5
+    local vida = novaBarra(grupo)
+
+    local linha = novaBarra(grupo)
+    linha.AnchorPoint = Vector2.new(0.5, 0.5)
+
+    local r = { grupo = grupo, nome = nome, cantos = cantos,
+        fundoVida = fundoVida, vida = vida, linha = linha }
+    registros[jogador] = r
+    return r
+end
+
+local function desenhar(r, jogador, camera)
+    local modelo = jogador.Character
+    local humanoid = modelo and modelo:FindFirstChildOfClass("Humanoid")
+    local raiz = modelo and parteDoAlvo(modelo)
+    if not (humanoid and raiz and humanoid.Health > 0) then return false end
+
+    local _, naTela = camera:WorldToViewportPoint(raiz.Position)
+    if not naTela then return false end
+
+    local topo = camera:WorldToViewportPoint(raiz.Position + Vector3.new(0, 2.6, 0))
+    local base = camera:WorldToViewportPoint(raiz.Position - Vector3.new(0, 3, 0))
+    local altura = math.max(math.floor(base.Y - topo.Y), 4)
+    local largura = math.max(math.floor(altura * 0.6), 3)
+    local x = math.floor((topo.X + base.X) / 2 - largura / 2)
+    local y = math.floor(topo.Y)
+    local direita, baixo = x + largura, y + altura
+    local cw = math.max(math.floor(largura * 0.25), 1)
+    local ch = math.max(math.floor(altura * 0.2), 1)
+
+    -- Box Corner: 8 traços de 1 pixel
+    local c = r.cantos
+    posicionar(c[1], x, y, cw, 1, esp.caixa)
+    posicionar(c[2], x, y, 1, ch, esp.caixa)
+    posicionar(c[3], direita - cw, y, cw, 1, esp.caixa)
+    posicionar(c[4], direita - 1, y, 1, ch, esp.caixa)
+    posicionar(c[5], x, baixo - 1, cw, 1, esp.caixa)
+    posicionar(c[6], x, baixo - ch, 1, ch, esp.caixa)
+    posicionar(c[7], direita - cw, baixo - 1, cw, 1, esp.caixa)
+    posicionar(c[8], direita - 1, baixo - ch, 1, ch, esp.caixa)
+
+    -- Health: barra fina à esquerda
+    local fracao = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+    local cheio = math.floor(altura * fracao + 0.5)
+    posicionar(r.fundoVida, x - 5, y, 2, altura, esp.vida)
+    posicionar(r.vida, x - 5, baixo - cheio, 2, cheio, esp.vida)
+
+    r.nome.Text = jogador.DisplayName
+    r.nome.Position = UDim2.fromOffset(x + largura / 2, y - 2)
+    r.nome.Visible = esp.nome
+
+    -- Line: do centro de baixo da tela até os pés
+    local de = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y)
+    local ate = Vector2.new(x + largura / 2, baixo)
+    local delta, meio = ate - de, (de + ate) / 2
+    posicionar(r.linha, meio.X, meio.Y, delta.Magnitude, 1, esp.linha)
+    r.linha.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+    return true
+end
+
+local function atualizarEsp()
+    if not controleEsp.Parent then return end
+    local camera = workspace.CurrentCamera
+    local algum = esp.nome or esp.vida or esp.caixa or esp.linha
+
+    for _, jogador in ipairs(Players:GetPlayers()) do
+        if jogador ~= player then
+            local r = registros[jogador] or criarEsp(jogador)
+            r.grupo.Visible = algum and desenhar(r, jogador, camera)
+        end
+    end
+end
+
+-- Desenha depois que a câmera (e o lock) já se moveram
+pcall(function() RunService:UnbindFromRenderStep("EspMeuScript") end)
+RunService:BindToRenderStep("EspMeuScript", Enum.RenderPriority.Camera.Value + 2, atualizarEsp)
+
+local conexaoSaida = Players.PlayerRemoving:Connect(removerEsp)
+controleEsp.Destroying:Connect(function() conexaoSaida:Disconnect() end)
+
+MainTab:Select()
