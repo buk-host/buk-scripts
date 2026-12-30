@@ -448,12 +448,151 @@ end
 
 -- Desenha depois que a câmera (e o lock) já se moveram
 pcall(function() RunService:UnbindFromRenderStep("EspMeuScript") end)
-RunService:BindToRenderStep("EspMeuScript", Enum.RenderPriority.Camera.Value + 2, atualizarEsp)
+RunService:BindToRenderStep("EspMeuScript", Enum.RenderPriority.Camera.Value + 3, atualizarEsp)
 
 local conexaoSaida = Players.PlayerRemoving:Connect(removerEsp)
 controleEsp.Destroying:Connect(function()
     conexaoSaida:Disconnect()
     for jogador in pairs(registros) do removerEsp(jogador) end
+end)
+
+---------------- SHIFT LOCK próprio (aba Main) ----------------
+local ContextActionService = game:GetService("ContextActionService")
+local OFFSET_OMBRO = Vector3.new(1.75, 0, 0) -- câmera um pouco para o lado
+
+local shiftLiberado, shiftAtivo = false, false
+local humanoidShift, offsetAntigo
+
+pcall(function() ContextActionService:UnbindAction("ShiftLockMeu") end)
+pcall(function() RunService:UnbindFromRenderStep("ShiftLockMeu") end)
+
+-- Botão na tela, igual ao do lock (dá para arrastar)
+local botaoShift = botao:Clone()
+botaoShift.Text = "SHIFT: OFF"
+botaoShift.Position = botao.Position + UDim2.fromOffset(0, 54)
+botaoShift.Visible = false
+botaoShift.Parent = gui
+
+-- Ponto branco no centro da tela
+local mira = novaBarra(controleEsp)
+mira.AnchorPoint = Vector2.new(0.5, 0.5)
+mira.Position = UDim2.fromScale(0.5, 0.5)
+mira.Size = UDim2.fromOffset(5, 5)
+Instance.new("UICorner", mira).CornerRadius = UDim.new(1, 0)
+
+local function soltarHumanoid()
+    if humanoidShift then
+        humanoidShift.AutoRotate = true
+        humanoidShift.CameraOffset = offsetAntigo
+        humanoidShift = nil
+    end
+end
+
+local function definirShift(ligado)
+    ligado = ligado and shiftLiberado
+    if ligado == shiftAtivo then return end
+    shiftAtivo = ligado
+    botaoShift.Text = ligado and "SHIFT: ON" or "SHIFT: OFF"
+    mira.Visible = ligado
+    if not ligado then
+        soltarHumanoid()
+        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        UserInputService.MouseIconEnabled = true
+    end
+end
+
+botaoShift.Destroying:Connect(function() definirShift(false) end)
+
+local toqueShift, inicioShift, posShift, arrastouShift
+botaoShift.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        toqueShift, arrastouShift = input, false
+        inicioShift, posShift = input.Position, botaoShift.Position
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if not toqueShift then return end
+    local mouse = toqueShift.UserInputType == Enum.UserInputType.MouseButton1
+        and input.UserInputType == Enum.UserInputType.MouseMovement
+    if input == toqueShift or mouse then
+        local delta = input.Position - inicioShift
+        if delta.Magnitude > 8 then arrastouShift = true end
+        if arrastouShift then
+            botaoShift.Position = posShift + UDim2.fromOffset(delta.X, delta.Y)
+        end
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input == toqueShift or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        toqueShift = nil
+    end
+end)
+
+botaoShift.Activated:Connect(function()
+    if not arrastouShift then definirShift(not shiftAtivo) end
+end)
+
+MainTab:Toggle({
+    Title = "Shift Lock",
+    Desc = "Mostra o botão SHIFT (no PC: Shift esquerdo)",
+    Value = false,
+    Callback = function(ligado)
+        shiftLiberado = ligado
+        botaoShift.Visible = ligado
+        if ligado then
+            -- prioridade alta: o Shift do servidor não liga junto
+            ContextActionService:BindActionAtPriority("ShiftLockMeu", function(_, estado)
+                if estado == Enum.UserInputState.Begin then definirShift(not shiftAtivo) end
+                return Enum.ContextActionResult.Sink
+            end, false, Enum.ContextActionPriority.High.Value + 1, Enum.KeyCode.LeftShift)
+        else
+            definirShift(false)
+            ContextActionService:UnbindAction("ShiftLockMeu")
+        end
+    end,
+})
+
+-- Roda depois da câmera e do lock on
+RunService:BindToRenderStep("ShiftLockMeu", Enum.RenderPriority.Camera.Value + 2, function()
+    if not shiftAtivo then return end
+    local humanoid = humanoidAtual()
+    local raiz = humanoid and humanoid.RootPart
+    local camera = workspace.CurrentCamera
+    if not raiz or humanoid.Health <= 0 then return end
+    if camera.CameraType == Enum.CameraType.Scriptable then return end -- cena do jogo
+
+    if humanoid ~= humanoidShift then -- primeira vez ou renasceu
+        soltarHumanoid()
+        humanoidShift, offsetAntigo = humanoid, humanoid.CameraOffset
+    end
+
+    if UserInputService.MouseEnabled then
+        UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+        UserInputService.MouseIconEnabled = false
+    end
+    humanoid.CameraOffset = OFFSET_OMBRO
+
+    -- não gira caído, sentado ou preso por um golpe
+    local estado = humanoid:GetState()
+    if humanoid.PlatformStand or humanoid.Sit or raiz.Anchored
+        or estado == Enum.HumanoidStateType.Physics
+        or estado == Enum.HumanoidStateType.Ragdoll
+        or estado == Enum.HumanoidStateType.FallingDown then
+        return
+    end
+
+    -- com lock on, encara o alvo; sem lock, segue a câmera
+    local parteAlvo = alvo and parteDoAlvo(alvo)
+    local direcao = parteAlvo and (parteAlvo.Position - raiz.Position) or camera.CFrame.LookVector
+    direcao = Vector3.new(direcao.X, 0, direcao.Z)
+
+    humanoid.AutoRotate = false
+    if direcao.Magnitude > 0.01 then
+        raiz.CFrame = CFrame.lookAt(raiz.Position, raiz.Position + direcao)
+    end
 end)
 
 MainTab:Select()
