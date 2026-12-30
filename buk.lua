@@ -458,10 +458,10 @@ end)
 
 ---------------- SHIFT LOCK próprio (aba Main) ----------------
 local ContextActionService = game:GetService("ContextActionService")
-local OFFSET_OMBRO = Vector3.new(1.75, 0, 0) -- câmera um pouco para o lado
+local OFFSET_OMBRO = 1.75 -- studs para o lado (0 = câmera no centro)
 
 local shiftLiberado, shiftAtivo = false, false
-local humanoidShift, offsetAntigo
+local humanoidShift, alinhar, anexo
 
 pcall(function() ContextActionService:UnbindAction("ShiftLockMeu") end)
 pcall(function() RunService:UnbindFromRenderStep("ShiftLockMeu") end)
@@ -481,11 +481,25 @@ mira.Size = UDim2.fromOffset(5, 5)
 Instance.new("UICorner", mira).CornerRadius = UDim.new(1, 0)
 
 local function soltarHumanoid()
-    if humanoidShift then
-        humanoidShift.AutoRotate = true
-        humanoidShift.CameraOffset = offsetAntigo
-        humanoidShift = nil
-    end
+    if alinhar then alinhar:Destroy() end
+    if anexo then anexo:Destroy() end
+    if humanoidShift then humanoidShift.AutoRotate = true end
+    humanoidShift, alinhar, anexo = nil, nil, nil
+end
+
+-- Gira o personagem pela física, o que evita os trancos
+local function prenderHumanoid(humanoid, raiz)
+    soltarHumanoid()
+    humanoidShift = humanoid
+    anexo = Instance.new("Attachment")
+    anexo.Parent = raiz
+    alinhar = Instance.new("AlignOrientation")
+    alinhar.Mode = Enum.OrientationAlignmentMode.OneAttachment
+    alinhar.Attachment0 = anexo
+    alinhar.RigidityEnabled = true
+    alinhar.CFrame = raiz.CFrame.Rotation
+    alinhar.Enabled = false
+    alinhar.Parent = raiz
 end
 
 local function definirShift(ligado)
@@ -562,18 +576,31 @@ RunService:BindToRenderStep("ShiftLockMeu", Enum.RenderPriority.Camera.Value + 2
     local raiz = humanoid and humanoid.RootPart
     local camera = workspace.CurrentCamera
     if not raiz or humanoid.Health <= 0 then return end
-    if camera.CameraType == Enum.CameraType.Scriptable then return end -- cena do jogo
+    if camera.CameraType == Enum.CameraType.Scriptable then -- cena do jogo
+        if alinhar then alinhar.Enabled = false end
+        return
+    end
 
-    if humanoid ~= humanoidShift then -- primeira vez ou renasceu
-        soltarHumanoid()
-        humanoidShift, offsetAntigo = humanoid, humanoid.CameraOffset
+    if humanoid ~= humanoidShift or not alinhar or alinhar.Parent ~= raiz then
+        prenderHumanoid(humanoid, raiz) -- primeira vez ou renasceu
     end
 
     if UserInputService.MouseEnabled then
         UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
         UserInputService.MouseIconEnabled = false
     end
-    humanoid.CameraOffset = OFFSET_OMBRO
+
+    local parteAlvo = alvo and parteDoAlvo(alvo)
+
+    -- câmera ao lado do ombro, sem depender de como o personagem está virado
+    if (camera.CFrame.Position - camera.Focus.Position).Magnitude > 1.5 then -- fora da 1ª pessoa
+        local posicao = camera.CFrame.Position + camera.CFrame.RightVector * OFFSET_OMBRO
+        if parteAlvo then
+            camera.CFrame = CFrame.lookAt(posicao, parteAlvo.Position)
+        else
+            camera.CFrame = camera.CFrame.Rotation + posicao
+        end
+    end
 
     -- não gira caído, sentado ou preso por um golpe
     local estado = humanoid:GetState()
@@ -581,18 +608,20 @@ RunService:BindToRenderStep("ShiftLockMeu", Enum.RenderPriority.Camera.Value + 2
         or estado == Enum.HumanoidStateType.Physics
         or estado == Enum.HumanoidStateType.Ragdoll
         or estado == Enum.HumanoidStateType.FallingDown then
+        alinhar.Enabled = false
         return
     end
 
     -- com lock on, encara o alvo; sem lock, segue a câmera
-    local parteAlvo = alvo and parteDoAlvo(alvo)
     local direcao = parteAlvo and (parteAlvo.Position - raiz.Position) or camera.CFrame.LookVector
     direcao = Vector3.new(direcao.X, 0, direcao.Z)
 
     humanoid.AutoRotate = false
-    if direcao.Magnitude > 0.01 then
-        raiz.CFrame = CFrame.lookAt(raiz.Position, raiz.Position + direcao)
+    -- colado no alvo, mantém a direção para não ficar girando
+    if direcao.Magnitude > (parteAlvo and 1.5 or 0.05) then
+        alinhar.CFrame = CFrame.lookAt(Vector3.zero, direcao)
     end
+    alinhar.Enabled = true
 end)
 
 MainTab:Select()
