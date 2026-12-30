@@ -466,13 +466,6 @@ local humanoidShift, alinhar, anexo
 pcall(function() ContextActionService:UnbindAction("ShiftLockMeu") end)
 pcall(function() RunService:UnbindFromRenderStep("ShiftLockMeu") end)
 
--- Botão na tela, igual ao do lock (dá para arrastar)
-local botaoShift = botao:Clone()
-botaoShift.Text = "SHIFT: OFF"
-botaoShift.Position = botao.Position + UDim2.fromOffset(0, 54)
-botaoShift.Visible = false
-botaoShift.Parent = gui
-
 -- Ponto branco no centro da tela
 local mira = novaBarra(controleEsp)
 mira.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -506,7 +499,6 @@ local function definirShift(ligado)
     ligado = ligado and shiftLiberado
     if ligado == shiftAtivo then return end
     shiftAtivo = ligado
-    botaoShift.Text = ligado and "SHIFT: ON" or "SHIFT: OFF"
     mira.Visible = ligado
     if not ligado then
         soltarHumanoid()
@@ -515,47 +507,15 @@ local function definirShift(ligado)
     end
 end
 
-botaoShift.Destroying:Connect(function() definirShift(false) end)
-
-local toqueShift, inicioShift, posShift, arrastouShift
-botaoShift.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-        toqueShift, arrastouShift = input, false
-        inicioShift, posShift = input.Position, botaoShift.Position
-    end
-end)
-
-UserInputService.InputChanged:Connect(function(input)
-    if not toqueShift then return end
-    local mouse = toqueShift.UserInputType == Enum.UserInputType.MouseButton1
-        and input.UserInputType == Enum.UserInputType.MouseMovement
-    if input == toqueShift or mouse then
-        local delta = input.Position - inicioShift
-        if delta.Magnitude > 8 then arrastouShift = true end
-        if arrastouShift then
-            botaoShift.Position = posShift + UDim2.fromOffset(delta.X, delta.Y)
-        end
-    end
-end)
-
-UserInputService.InputEnded:Connect(function(input)
-    if input == toqueShift or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        toqueShift = nil
-    end
-end)
-
-botaoShift.Activated:Connect(function()
-    if not arrastouShift then definirShift(not shiftAtivo) end
-end)
+gui.Destroying:Connect(function() definirShift(false) end)
 
 MainTab:Toggle({
     Title = "Shift Lock",
-    Desc = "Mostra o botão SHIFT (no PC: Shift esquerdo)",
+    Desc = "No PC, o Shift esquerdo pausa e volta",
     Value = false,
     Callback = function(ligado)
         shiftLiberado = ligado
-        botaoShift.Visible = ligado
+        definirShift(ligado)
         if ligado then
             -- prioridade alta: o Shift do servidor não liga junto
             ContextActionService:BindActionAtPriority("ShiftLockMeu", function(_, estado)
@@ -563,7 +523,6 @@ MainTab:Toggle({
                 return Enum.ContextActionResult.Sink
             end, false, Enum.ContextActionPriority.High.Value + 1, Enum.KeyCode.LeftShift)
         else
-            definirShift(false)
             ContextActionService:UnbindAction("ShiftLockMeu")
         end
     end,
