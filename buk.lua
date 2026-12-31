@@ -387,9 +387,9 @@ end)
 local Lighting = game:GetService("Lighting")
 local AntiTab = Window:Tab({ Title = "Anti Lag", Icon = "gauge" })
 
-local anti = { sombras = false, efeitos = false, texturas = false, batata = false }
-local originais = { sombras = {}, efeitos = {}, texturas = {}, batata = {} } -- [objeto] = valores antigos
-local versao = { sombras = 0, efeitos = 0, texturas = 0, batata = 0 }
+local anti = { sombras = false, efeitos = false, texturas = false, batata = false, arvores = false }
+local originais = { sombras = {}, efeitos = {}, texturas = {}, batata = {}, arvores = {} } -- [objeto] = valores antigos
+local versao = { sombras = 0, efeitos = 0, texturas = 0, batata = 0, arvores = 0 }
 local qualidadeAntes
 
 -- Muda uma propriedade e guarda o valor antigo para poder desfazer
@@ -413,7 +413,29 @@ local function doPersonagem(objeto)
     return false
 end
 
+-- Árvore é reconhecida pelo nome (dela ou da pasta onde está)
+local function ehArvore(objeto)
+    local achou, atual = false, objeto
+    while atual and atual ~= workspace do
+        if atual:IsA("Model") and Players:GetPlayerFromCharacter(atual) then return false end
+        local nome = atual.Name:lower():gsub("street", "") -- "street" contém "tree"
+        if nome:find("tree") or nome:find("trunk") or nome:find("leaves") then achou = true end
+        atual = atual.Parent
+    end
+    return achou
+end
+
 local APLICAR = {
+    arvores = function(obj)
+        if not (obj:IsA("BasePart") or obj:IsA("Decal")) or not ehArvore(obj) then return end
+        if obj:IsA("BasePart") then
+            mudar("arvores", obj, "LocalTransparencyModifier", 1) -- o servidor não desfaz
+            mudar("arvores", obj, "CanCollide", false)
+        else
+            mudar("arvores", obj, "Transparency", 1)
+        end
+    end,
+
     sombras = function(obj)
         if obj:IsA("BasePart") then mudar("sombras", obj, "CastShadow", false) end
     end,
@@ -507,6 +529,25 @@ local function definirAnti(chave, ligado)
                     if i % 500 == 0 then task.wait() end -- evita travar ao ligar
                 end
             end
+            if chave == "arvores" then
+                local quantas = 0
+                for _ in pairs(originais.arvores) do quantas = quantas + 1 end
+                if quantas == 0 then
+                    local nomes = {}
+                    for _, item in ipairs((workspace:FindFirstChild("Map") or workspace):GetChildren()) do
+                        nomes[#nomes + 1] = item.Name
+                    end
+                    warn("[Sem Árvores] nomes no mapa: " .. table.concat(nomes, ", "))
+                end
+                pcall(function()
+                    WindUI:Notify({
+                        Title = "Sem Árvores",
+                        Content = quantas > 0 and (quantas .. " peças escondidas")
+                            or "Não achei árvores. Veja o console (F9).",
+                        Duration = 5,
+                    })
+                end)
+            end
         end)
     else
         for objeto, dados in pairs(originais[chave]) do
@@ -528,7 +569,7 @@ end
 -- Esquece o que foi destruído, para não acumular memória
 local function aoSumir(obj)
     if not (originais.sombras[obj] or originais.efeitos[obj] or originais.texturas[obj]
-        or originais.batata[obj]) then return end
+        or originais.batata[obj] or originais.arvores[obj]) then return end
     task.defer(function()
         if obj:IsDescendantOf(game) then return end
         for _, lista in pairs(originais) do
@@ -580,6 +621,7 @@ opcaoAnti("Sem Sombras", "Desliga as sombras do jogo", "sombras")
 opcaoAnti("Sem Efeitos", "Esconde partículas, rastros, fumaça e brilho", "efeitos")
 opcaoAnti("Sem Texturas", "Mapa liso e gráfico no mínimo", "texturas")
 opcaoAnti("Modo Batata", "Tira roupas e acessórios dos personagens", "batata")
+opcaoAnti("Sem Árvores", "Some com as árvores só na sua tela", "arvores")
 
 if setfpscap then -- só aparece se o executor tiver essa função
     botaoFps = AntiTab:Toggle({
