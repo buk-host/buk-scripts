@@ -1,4 +1,4 @@
--- Script Roblox com WindUI | Abas: Main, Lock e ESP
+-- Script Roblox com WindUI | Abas: Main, Lock, ESP e Anti Lag
 
 local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 
@@ -456,131 +456,196 @@ controleEsp.Destroying:Connect(function()
     for jogador in pairs(registros) do removerEsp(jogador) end
 end)
 
----------------- SHIFT LOCK próprio (aba Main) ----------------
-local ContextActionService = game:GetService("ContextActionService")
-local OFFSET_OMBRO = 1.75 -- studs para o lado (0 = câmera no centro)
+---------------- ABA ANTI LAG (só muda o que aparece na sua tela) ----------------
+local Lighting = game:GetService("Lighting")
+local AntiTab = Window:Tab({ Title = "Anti Lag", Icon = "gauge" })
 
-local shiftLiberado, shiftAtivo = false, false
-local humanoidShift, alinhar, anexo
+local anti = { sombras = false, efeitos = false, texturas = false }
+local originais = { sombras = {}, efeitos = {}, texturas = {} } -- [objeto] = valores antigos
+local versao = { sombras = 0, efeitos = 0, texturas = 0 }
+local qualidadeAntes
 
-pcall(function() ContextActionService:UnbindAction("ShiftLockMeu") end)
-pcall(function() RunService:UnbindFromRenderStep("ShiftLockMeu") end)
-
--- Ponto branco no centro da tela
-local mira = novaBarra(controleEsp)
-mira.AnchorPoint = Vector2.new(0.5, 0.5)
-mira.Position = UDim2.fromScale(0.5, 0.5)
-mira.Size = UDim2.fromOffset(5, 5)
-Instance.new("UICorner", mira).CornerRadius = UDim.new(1, 0)
-
-local function soltarHumanoid()
-    if alinhar then alinhar:Destroy() end
-    if anexo then anexo:Destroy() end
-    if humanoidShift then humanoidShift.AutoRotate = true end
-    humanoidShift, alinhar, anexo = nil, nil, nil
+-- Muda uma propriedade e guarda o valor antigo para poder desfazer
+local function mudar(grupo, objeto, propriedade, valor)
+    pcall(function()
+        local antes = objeto[propriedade]
+        if antes == valor then return end
+        objeto[propriedade] = valor
+        local dados = originais[grupo][objeto] or {}
+        originais[grupo][objeto] = dados
+        if dados[propriedade] == nil then dados[propriedade] = antes end
+    end)
 end
 
--- Gira o personagem pela física, o que evita os trancos
-local function prenderHumanoid(humanoid, raiz)
-    soltarHumanoid()
-    humanoidShift = humanoid
-    anexo = Instance.new("Attachment")
-    anexo.Parent = raiz
-    alinhar = Instance.new("AlignOrientation")
-    alinhar.Mode = Enum.OrientationAlignmentMode.OneAttachment
-    alinhar.Attachment0 = anexo
-    alinhar.RigidityEnabled = true
-    alinhar.CFrame = raiz.CFrame.Rotation
-    alinhar.Enabled = false
-    alinhar.Parent = raiz
+local function doPersonagem(objeto)
+    local modelo = objeto:FindFirstAncestorOfClass("Model")
+    while modelo do
+        if modelo:FindFirstChildOfClass("Humanoid") then return true end
+        modelo = modelo:FindFirstAncestorOfClass("Model")
+    end
+    return false
 end
 
-local function definirShift(ligado)
-    ligado = ligado and shiftLiberado
-    if ligado == shiftAtivo then return end
-    shiftAtivo = ligado
-    mira.Visible = ligado
-    if not ligado then
-        soltarHumanoid()
-        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-        UserInputService.MouseIconEnabled = true
+local APLICAR = {
+    sombras = function(obj)
+        if obj:IsA("BasePart") then mudar("sombras", obj, "CastShadow", false) end
+    end,
+
+    efeitos = function(obj)
+        if obj:IsA("ParticleEmitter") then
+            mudar("efeitos", obj, "Enabled", false)
+            mudar("efeitos", obj, "Lifetime", NumberRange.new(0)) -- pega os que usam :Emit()
+        elseif obj:IsA("Trail") or obj:IsA("Beam") then
+            mudar("efeitos", obj, "Transparency", NumberSequence.new(1))
+        elseif obj:IsA("Smoke") or obj:IsA("Fire") or obj:IsA("Sparkles")
+            or obj:IsA("PostEffect") or obj:IsA("Clouds") then
+            mudar("efeitos", obj, "Enabled", false)
+        elseif obj:IsA("Explosion") then
+            mudar("efeitos", obj, "Visible", false)
+        elseif obj:IsA("Atmosphere") then
+            mudar("efeitos", obj, "Density", 0)
+            mudar("efeitos", obj, "Haze", 0)
+            mudar("efeitos", obj, "Glare", 0)
+        end
+    end,
+
+    texturas = function(obj)
+        if not (obj:IsA("BasePart") or obj:IsA("Decal") or obj:IsA("SpecialMesh")
+            or obj:IsA("SurfaceAppearance")) then return end
+        if doPersonagem(obj) then return end -- não estraga os personagens
+        if obj:IsA("BasePart") then
+            mudar("texturas", obj, "Material", Enum.Material.SmoothPlastic)
+            mudar("texturas", obj, "Reflectance", 0)
+            if obj:IsA("MeshPart") then mudar("texturas", obj, "TextureID", "") end
+        elseif obj:IsA("Decal") then -- inclui Texture
+            mudar("texturas", obj, "Transparency", 1)
+        elseif obj:IsA("SpecialMesh") then
+            mudar("texturas", obj, "TextureId", "")
+        else
+            mudar("texturas", obj, "Parent", nil) -- SurfaceAppearance
+        end
+    end,
+}
+
+local function definirAnti(chave, ligado)
+    ligado = ligado and true or false
+    if anti[chave] == ligado then return end
+    anti[chave] = ligado
+    versao[chave] = versao[chave] + 1
+
+    if chave == "sombras" and ligado then
+        mudar("sombras", Lighting, "GlobalShadows", false)
+    elseif chave == "texturas" then
+        pcall(function()
+            local render = settings().Rendering
+            if ligado then
+                qualidadeAntes = render.QualityLevel
+                render.QualityLevel = Enum.QualityLevel.Level01
+            elseif qualidadeAntes then
+                render.QualityLevel = qualidadeAntes
+            end
+        end)
+        local terreno = workspace:FindFirstChildOfClass("Terrain")
+        if terreno and ligado then
+            mudar("texturas", terreno, "WaterWaveSize", 0)
+            mudar("texturas", terreno, "WaterWaveSpeed", 0)
+            mudar("texturas", terreno, "WaterReflectance", 0)
+        end
+    end
+
+    if ligado then
+        local minha = versao[chave]
+        task.spawn(function()
+            for _, raiz in ipairs({ workspace, Lighting }) do
+                for i, obj in ipairs(raiz:GetDescendants()) do
+                    if versao[chave] ~= minha then return end -- desligou no meio
+                    APLICAR[chave](obj)
+                    if i % 500 == 0 then task.wait() end -- evita travar ao ligar
+                end
+            end
+        end)
+    else
+        for objeto, dados in pairs(originais[chave]) do
+            for propriedade, valor in pairs(dados) do
+                pcall(function() objeto[propriedade] = valor end)
+            end
+        end
+        originais[chave] = {}
     end
 end
 
-gui.Destroying:Connect(function() definirShift(false) end)
+-- Aplica também no que aparecer depois (golpes, mapa carregando)
+local function aoAparecer(obj)
+    for chave, ligado in pairs(anti) do
+        if ligado then APLICAR[chave](obj) end
+    end
+end
 
-MainTab:Toggle({
-    Title = "Shift Lock",
-    Desc = "No PC, o Shift esquerdo pausa e volta",
+-- Esquece o que foi destruído, para não acumular memória
+local function aoSumir(obj)
+    if not (originais.sombras[obj] or originais.efeitos[obj] or originais.texturas[obj]) then return end
+    task.defer(function()
+        if obj:IsDescendantOf(game) then return end
+        for _, lista in pairs(originais) do
+            if lista[obj] and not lista[obj].Parent then lista[obj] = nil end
+        end
+    end)
+end
+
+local conexoes = {
+    workspace.DescendantAdded:Connect(aoAparecer),
+    Lighting.DescendantAdded:Connect(aoAparecer),
+    workspace.DescendantRemoving:Connect(aoSumir),
+}
+
+local botoes = {}
+
+AntiTab:Toggle({
+    Title = "ANTI LAG FORTE",
+    Desc = "Liga os três abaixo de uma vez",
     Value = false,
     Callback = function(ligado)
-        shiftLiberado = ligado
-        definirShift(ligado)
-        if ligado then
-            -- prioridade alta: o Shift do servidor não liga junto
-            ContextActionService:BindActionAtPriority("ShiftLockMeu", function(_, estado)
-                if estado == Enum.UserInputState.Begin then definirShift(not shiftAtivo) end
-                return Enum.ContextActionResult.Sink
-            end, false, Enum.ContextActionPriority.High.Value + 1, Enum.KeyCode.LeftShift)
-        else
-            ContextActionService:UnbindAction("ShiftLockMeu")
+        for chave in pairs(anti) do
+            definirAnti(chave, ligado)
+            pcall(function() botoes[chave]:Set(ligado) end)
         end
     end,
 })
 
--- Roda depois da câmera e do lock on
-RunService:BindToRenderStep("ShiftLockMeu", Enum.RenderPriority.Camera.Value + 2, function()
-    if not shiftAtivo then return end
-    local humanoid = humanoidAtual()
-    local raiz = humanoid and humanoid.RootPart
-    local camera = workspace.CurrentCamera
-    if not raiz or humanoid.Health <= 0 then return end
-    if camera.CameraType == Enum.CameraType.Scriptable then -- cena do jogo
-        if alinhar then alinhar.Enabled = false end
-        return
-    end
+local function opcaoAnti(titulo, desc, chave)
+    botoes[chave] = AntiTab:Toggle({
+        Title = titulo,
+        Desc = desc,
+        Value = false,
+        Callback = function(ligado) definirAnti(chave, ligado) end,
+    })
+end
 
-    if humanoid ~= humanoidShift or not alinhar or alinhar.Parent ~= raiz then
-        prenderHumanoid(humanoid, raiz) -- primeira vez ou renasceu
-    end
+opcaoAnti("Sem Sombras", "Desliga as sombras do jogo", "sombras")
+opcaoAnti("Sem Efeitos", "Esconde partículas, rastros, fumaça e brilho", "efeitos")
+opcaoAnti("Sem Texturas", "Mapa liso e gráfico no mínimo", "texturas")
 
-    if UserInputService.MouseEnabled then
-        UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
-        UserInputService.MouseIconEnabled = false
-    end
+local fpsSolto = false
+local function soltarFps(ligado)
+    if ligado == fpsSolto then return end
+    fpsSolto = ligado
+    pcall(setfpscap, ligado and 999 or 60)
+end
 
-    local parteAlvo = alvo and parteDoAlvo(alvo)
+if setfpscap then -- só aparece se o executor tiver essa função
+    AntiTab:Toggle({
+        Title = "Desbloquear FPS",
+        Desc = "Passa de 60 FPS (pode esquentar o aparelho)",
+        Value = false,
+        Callback = soltarFps,
+    })
+end
 
-    -- câmera ao lado do ombro, sem depender de como o personagem está virado
-    if (camera.CFrame.Position - camera.Focus.Position).Magnitude > 1.5 then -- fora da 1ª pessoa
-        local posicao = camera.CFrame.Position + camera.CFrame.RightVector * OFFSET_OMBRO
-        if parteAlvo then
-            camera.CFrame = CFrame.lookAt(posicao, parteAlvo.Position)
-        else
-            camera.CFrame = camera.CFrame.Rotation + posicao
-        end
-    end
-
-    -- não gira caído, sentado ou preso por um golpe
-    local estado = humanoid:GetState()
-    if humanoid.PlatformStand or humanoid.Sit or raiz.Anchored
-        or estado == Enum.HumanoidStateType.Physics
-        or estado == Enum.HumanoidStateType.Ragdoll
-        or estado == Enum.HumanoidStateType.FallingDown then
-        alinhar.Enabled = false
-        return
-    end
-
-    -- com lock on, encara o alvo; sem lock, segue a câmera
-    local direcao = parteAlvo and (parteAlvo.Position - raiz.Position) or camera.CFrame.LookVector
-    direcao = Vector3.new(direcao.X, 0, direcao.Z)
-
-    humanoid.AutoRotate = false
-    -- colado no alvo, mantém a direção para não ficar girando
-    if direcao.Magnitude > (parteAlvo and 1.5 or 0.05) then
-        alinhar.CFrame = CFrame.lookAt(Vector3.zero, direcao)
-    end
-    alinhar.Enabled = true
+-- Desfaz tudo se executar o script de novo
+gui.Destroying:Connect(function()
+    for _, conexao in ipairs(conexoes) do conexao:Disconnect() end
+    for chave in pairs(anti) do definirAnti(chave, false) end
+    soltarFps(false)
 end)
 
 MainTab:Select()
