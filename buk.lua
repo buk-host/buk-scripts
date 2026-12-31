@@ -235,7 +235,7 @@ end)
 ---------------- ESP (somente Players, branco) ----------------
 local EspTab = Window:Tab({ Title = "ESP", Icon = "eye" })
 
-local esp = { nome = false, vida = false, caixa = false, linha = false, chams = false }
+local esp = { nome = false, vida = false }
 local BRANCO = Color3.new(1, 1, 1)
 
 local function opcaoEsp(titulo, chave)
@@ -248,9 +248,6 @@ end
 
 opcaoEsp("ESP Name", "nome")
 opcaoEsp("ESP Health", "vida")
-opcaoEsp("ESP Box Corner", "caixa")
-opcaoEsp("ESP Line", "linha")
-opcaoEsp("ESP Chams", "chams")
 
 -- Tela onde o ESP é desenhado (apaga o antigo se executar de novo)
 local espAntigo = pasta:FindFirstChild("EspControle")
@@ -265,26 +262,10 @@ controleEsp.Parent = pasta
 
 local registros = {} -- [jogador] = objetos desenhados
 
-local function novaBarra(pai)
-    local barra = Instance.new("Frame")
-    barra.BorderSizePixel = 0
-    barra.BackgroundColor3 = BRANCO
-    barra.Visible = false
-    barra.Parent = pai
-    return barra
-end
-
-local function posicionar(barra, x, y, largura, altura, visivel)
-    barra.Position = UDim2.fromOffset(x, y)
-    barra.Size = UDim2.fromOffset(largura, altura)
-    barra.Visible = visivel
-end
-
 local function removerEsp(jogador)
     local r = registros[jogador]
     if not r then return end
     r.grupo:Destroy()
-    if r.chams then r.chams:Destroy() end
     registros[jogador] = nil
 end
 
@@ -313,14 +294,7 @@ local function criarEsp(jogador)
     local vida = novoTexto(Vector2.new(1, 0))
     vida.TextXAlignment = Enum.TextXAlignment.Right
 
-    local cantos = {}
-    for i = 1, 8 do cantos[i] = novaBarra(grupo) end
-
-    local linha = novaBarra(grupo)
-    linha.AnchorPoint = Vector2.new(0.5, 0.5)
-
-    local r = { grupo = grupo, nome = nome, cantos = cantos,
-        vida = vida, linha = linha }
+    local r = { grupo = grupo, nome = nome, vida = vida }
     registros[jogador] = r
     return r
 end
@@ -353,21 +327,6 @@ local function desenhar(r, jogador, camera)
     local largura = math.max(math.floor(altura * 0.6), 9)
     local x = math.floor((topo.X + base.X) / 2 - largura / 2)
     local y = math.floor((topo.Y + base.Y) / 2 - altura / 2)
-    local direita, baixo = x + largura, y + altura
-    local cw = math.max(math.floor(largura * 0.25), 3)
-    local ch = math.max(math.floor(altura * 0.2), 3)
-
-    -- Box Corner: 8 traços de 1 pixel
-    local c = r.cantos
-    posicionar(c[1], x, y, cw, 1, esp.caixa)
-    posicionar(c[2], x, y, 1, ch, esp.caixa)
-    posicionar(c[3], direita - cw, y, cw, 1, esp.caixa)
-    posicionar(c[4], direita - 1, y, 1, ch, esp.caixa)
-    posicionar(c[5], x, baixo - 1, cw, 1, esp.caixa)
-    posicionar(c[6], x, baixo - ch, 1, ch, esp.caixa)
-    posicionar(c[7], direita - cw, baixo - 1, cw, 1, esp.caixa)
-    posicionar(c[8], direita - 1, baixo - ch, 1, ch, esp.caixa)
-
     -- Health em números: atual/máxima
     if humanoid then
         r.vida.Text = math.ceil(humanoid.Health) .. "/" .. math.floor(humanoid.MaxHealth + 0.5)
@@ -379,44 +338,13 @@ local function desenhar(r, jogador, camera)
     r.nome.Position = UDim2.fromOffset(x + largura / 2, y - 2)
     r.nome.Visible = esp.nome
 
-    -- Line: do centro de baixo da tela até os pés
-    local de = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y)
-    local ate = Vector2.new(x + largura / 2, baixo)
-    local delta, meio = ate - de, (de + ate) / 2
-    posicionar(r.linha, meio.X, meio.Y, delta.Magnitude, 1, esp.linha)
-    r.linha.Rotation = math.deg(math.atan2(delta.Y, delta.X))
     return true
-end
-
--- Chams: branco transparente, visível através das paredes
-local function atualizarChams(r, jogador)
-    local modelo = jogador.Character
-    local humanoid = modelo and modelo:FindFirstChildOfClass("Humanoid")
-    local ativo = esp.chams and modelo ~= nil
-        and modelo ~= alvo -- o alvo do lock mantém o marcador dele
-        and not (humanoid and humanoid.Health <= 0)
-
-    if r.chams and (not ativo or r.chams.Parent ~= modelo) then
-        r.chams:Destroy()
-        r.chams = nil
-    end
-    if ativo and not r.chams then
-        local chams = Instance.new("Highlight")
-        chams.FillColor = BRANCO
-        chams.FillTransparency = 0.7 -- quanto maior, mais transparente
-        chams.OutlineColor = BRANCO
-        chams.OutlineTransparency = 0.3
-        chams.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-        chams.Adornee = modelo
-        chams.Parent = modelo
-        r.chams = chams
-    end
 end
 
 local function atualizarEsp()
     if not controleEsp.Parent then return end
     local camera = workspace.CurrentCamera
-    local algum = esp.nome or esp.vida or esp.caixa or esp.linha or esp.chams
+    local algum = esp.nome or esp.vida
 
     for _, jogador in ipairs(Players:GetPlayers()) do
         if jogador ~= player then
@@ -433,7 +361,6 @@ local function atualizarEsp()
                 if ok then visivel, motivo = res, por else motivo = "erro: " .. tostring(res) end
             end
             r.grupo.Visible = visivel
-            pcall(atualizarChams, r, jogador)
 
             -- mostra o motivo no console (F9), só quando muda
             if visivel then
@@ -448,7 +375,7 @@ end
 
 -- Desenha depois que a câmera (e o lock) já se moveram
 pcall(function() RunService:UnbindFromRenderStep("EspMeuScript") end)
-RunService:BindToRenderStep("EspMeuScript", Enum.RenderPriority.Camera.Value + 3, atualizarEsp)
+RunService:BindToRenderStep("EspMeuScript", Enum.RenderPriority.Last.Value + 1, atualizarEsp)
 
 local conexaoSaida = Players.PlayerRemoving:Connect(removerEsp)
 controleEsp.Destroying:Connect(function()
@@ -460,9 +387,9 @@ end)
 local Lighting = game:GetService("Lighting")
 local AntiTab = Window:Tab({ Title = "Anti Lag", Icon = "gauge" })
 
-local anti = { sombras = false, efeitos = false, texturas = false }
-local originais = { sombras = {}, efeitos = {}, texturas = {} } -- [objeto] = valores antigos
-local versao = { sombras = 0, efeitos = 0, texturas = 0 }
+local anti = { sombras = false, efeitos = false, texturas = false, batata = false }
+local originais = { sombras = {}, efeitos = {}, texturas = {}, batata = {} } -- [objeto] = valores antigos
+local versao = { sombras = 0, efeitos = 0, texturas = 0, batata = 0 }
 local qualidadeAntes
 
 -- Muda uma propriedade e guarda o valor antigo para poder desfazer
@@ -495,11 +422,16 @@ local APLICAR = {
         if obj:IsA("ParticleEmitter") then
             mudar("efeitos", obj, "Enabled", false)
             mudar("efeitos", obj, "Lifetime", NumberRange.new(0)) -- pega os que usam :Emit()
+            mudar("efeitos", obj, "Rate", 0)
         elseif obj:IsA("Trail") or obj:IsA("Beam") then
             mudar("efeitos", obj, "Transparency", NumberSequence.new(1))
         elseif obj:IsA("Smoke") or obj:IsA("Fire") or obj:IsA("Sparkles")
             or obj:IsA("PostEffect") or obj:IsA("Clouds") then
             mudar("efeitos", obj, "Enabled", false)
+        elseif obj:IsA("Light") then
+            mudar("efeitos", obj, "Enabled", false)
+        elseif obj:IsA("Highlight") then
+            if obj ~= marcador then mudar("efeitos", obj, "Enabled", false) end -- mantém o do lock
         elseif obj:IsA("Explosion") then
             mudar("efeitos", obj, "Visible", false)
         elseif obj:IsA("Atmosphere") then
@@ -523,6 +455,18 @@ local APLICAR = {
             mudar("texturas", obj, "TextureId", "")
         else
             mudar("texturas", obj, "Parent", nil) -- SurfaceAppearance
+        end
+    end,
+
+    batata = function(obj) -- roupas e acessórios de todos os personagens
+        if obj:IsA("Shirt") then
+            mudar("batata", obj, "ShirtTemplate", "")
+        elseif obj:IsA("Pants") then
+            mudar("batata", obj, "PantsTemplate", "")
+        elseif obj:IsA("ShirtGraphic") then
+            mudar("batata", obj, "Graphic", "")
+        elseif (obj:IsA("BasePart") or obj:IsA("Decal")) and obj:FindFirstAncestorWhichIsA("Accoutrement") then
+            mudar("batata", obj, "Transparency", 1)
         end
     end,
 }
@@ -583,7 +527,8 @@ end
 
 -- Esquece o que foi destruído, para não acumular memória
 local function aoSumir(obj)
-    if not (originais.sombras[obj] or originais.efeitos[obj] or originais.texturas[obj]) then return end
+    if not (originais.sombras[obj] or originais.efeitos[obj] or originais.texturas[obj]
+        or originais.batata[obj]) then return end
     task.defer(function()
         if obj:IsDescendantOf(game) then return end
         for _, lista in pairs(originais) do
@@ -599,16 +544,26 @@ local conexoes = {
 }
 
 local botoes = {}
+local botaoFps
+
+local fpsSolto = false
+local function soltarFps(ligado)
+    if not setfpscap or ligado == fpsSolto then return end
+    fpsSolto = ligado
+    pcall(setfpscap, ligado and 999 or 60)
+end
 
 AntiTab:Toggle({
     Title = "ANTI LAG FORTE",
-    Desc = "Liga os três abaixo de uma vez",
+    Desc = "Máximo de FPS: liga tudo abaixo",
     Value = false,
     Callback = function(ligado)
         for chave in pairs(anti) do
             definirAnti(chave, ligado)
             pcall(function() botoes[chave]:Set(ligado) end)
         end
+        soltarFps(ligado)
+        pcall(function() botaoFps:Set(ligado) end)
     end,
 })
 
@@ -624,16 +579,10 @@ end
 opcaoAnti("Sem Sombras", "Desliga as sombras do jogo", "sombras")
 opcaoAnti("Sem Efeitos", "Esconde partículas, rastros, fumaça e brilho", "efeitos")
 opcaoAnti("Sem Texturas", "Mapa liso e gráfico no mínimo", "texturas")
-
-local fpsSolto = false
-local function soltarFps(ligado)
-    if ligado == fpsSolto then return end
-    fpsSolto = ligado
-    pcall(setfpscap, ligado and 999 or 60)
-end
+opcaoAnti("Modo Batata", "Tira roupas e acessórios dos personagens", "batata")
 
 if setfpscap then -- só aparece se o executor tiver essa função
-    AntiTab:Toggle({
+    botaoFps = AntiTab:Toggle({
         Title = "Desbloquear FPS",
         Desc = "Passa de 60 FPS (pode esquentar o aparelho)",
         Value = false,
@@ -646,6 +595,30 @@ gui.Destroying:Connect(function()
     for _, conexao in ipairs(conexoes) do conexao:Disconnect() end
     for chave in pairs(anti) do definirAnti(chave, false) end
     soltarFps(false)
+end)
+
+---------------- ANTI TREMOR (aba Main) ----------------
+local antiTremor = false
+
+MainTab:Toggle({
+    Title = "Anti Tremor",
+    Desc = "Segura a tela quando um golpe treme tudo",
+    Value = false,
+    Callback = function(ligado) antiTremor = ligado end,
+})
+
+pcall(function() RunService:UnbindFromRenderStep("AntiTremor") end)
+-- Roda depois do jogo e reaponta a câmera, sem balanço nem inclinação
+RunService:BindToRenderStep("AntiTremor", Enum.RenderPriority.Last.Value, function()
+    if not antiTremor then return end
+    local camera = workspace.CurrentCamera
+    if camera.CameraType ~= Enum.CameraType.Custom then return end -- não mexe em cenas
+    local posicao = camera.CFrame.Position
+    local parte = alvo and parteDoAlvo(alvo) -- respeita o lock
+    local foco = parte and parte.Position or camera.Focus.Position
+    if (foco - posicao).Magnitude > 1.5 then -- fora da 1ª pessoa
+        camera.CFrame = CFrame.lookAt(posicao, foco)
+    end
 end)
 
 MainTab:Select()
